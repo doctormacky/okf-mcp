@@ -10,6 +10,8 @@ const {
 } = require("./assets");
 const { parseMarkdownText } = require("./parser");
 
+const REMOTE_INVENTORY_PATHS = Symbol.for("okf-mcp.remoteInventoryPaths");
+
 const DEFAULT_REMOTE_LIMITS = {
   maxFiles: 500,
   maxFileBytes: 1024 * 1024,
@@ -19,6 +21,10 @@ const DEFAULT_REMOTE_LIMITS = {
 
 function normalizeSlashes(value) {
   return String(value || "").replace(/\\/g, "/");
+}
+
+function hasDotSegment(value) {
+  return normalizeSlashes(value).split("/").some((segment) => segment.startsWith("."));
 }
 
 function encodePath(value) {
@@ -143,6 +149,9 @@ function remoteReferencePath(fromPath, reference) {
   if (!relative || relative === "." || relative === ".." || relative.startsWith("../") || path.posix.isAbsolute(relative)) {
     return null;
   }
+  if (hasDotSegment(relative)) {
+    return null;
+  }
   return relative;
 }
 
@@ -172,6 +181,7 @@ async function fetchGitHubBundle(config, options) {
   const documents = [];
   const assets = [];
   const inventory = new Map();
+  const directories = new Set([""]);
   const unresolvedReferences = [];
   let totalBytes = 0;
 
@@ -193,7 +203,16 @@ async function fetchGitHubBundle(config, options) {
     const entries = await fetchJson(fetchImpl, apiUrl);
     const list = Array.isArray(entries) ? entries : [entries];
     for (const entry of list) {
+      if (!entry || (entry.type === "symlink"
+        || (entry.type === "file" && String(entry.mode) === "120000"))) {
+        continue;
+      }
+      const relativePath = relativeRemotePath(source.path, entry.path);
+      if (hasDotSegment(relativePath)) {
+        continue;
+      }
       if (entry.type === "dir") {
+        directories.add(relativePath);
         await walk(entry.path);
         continue;
       }
@@ -203,7 +222,6 @@ async function fetchGitHubBundle(config, options) {
       if (inventory.size >= limits.maxInventoryFiles) {
         throw new Error(`Remote bundle exceeds inventory limit of ${limits.maxInventoryFiles} files.`);
       }
-      const relativePath = relativeRemotePath(source.path, entry.path);
       inventory.set(relativePath, entry);
     }
   }
@@ -251,6 +269,13 @@ async function fetchGitHubBundle(config, options) {
   }
 
   await walk(source.path);
+  inventory.forEach((_entry, relativePath) => {
+    let directory = path.posix.dirname(relativePath);
+    while (directory && directory !== ".") {
+      directories.add(directory);
+      directory = path.posix.dirname(directory);
+    }
+  });
   for (const [relativePath, entry] of inventory) {
     if (!relativePath.toLowerCase().endsWith(".md") || !allowsRemotePath(config, relativePath)) {
       continue;
@@ -270,6 +295,9 @@ async function fetchGitHubBundle(config, options) {
         document.source,
       );
     } catch {
+      return;
+    }
+    if (parsed.kind !== "concept") {
       return;
     }
     collectAssetReferences(parsed).forEach((reference) => {
@@ -347,7 +375,7 @@ async function fetchGitHubBundle(config, options) {
       blobSha: entry.sha || null,
     });
   }
-  return {
+  const bundle = {
     id: bundleId,
     remote: true,
     root: "",
@@ -371,6 +399,16 @@ async function fetchGitHubBundle(config, options) {
       unresolvedReferences,
     },
   };
+  Object.defineProperty(bundle, REMOTE_INVENTORY_PATHS, {
+    configurable: false,
+    enumerable: false,
+    value: {
+      files: new Set(inventory.keys()),
+      directories,
+    },
+    writable: false,
+  });
+  return bundle;
 }
 
 async function fetchRemoteBundles(remoteConfigs, options) {
@@ -387,6 +425,7 @@ async function fetchRemoteBundles(remoteConfigs, options) {
 
 module.exports = {
   DEFAULT_REMOTE_LIMITS,
+  REMOTE_INVENTORY_PATHS,
   fetchGitHubBundle,
   fetchRemoteBundles,
   parseGitHubBundleUrl,

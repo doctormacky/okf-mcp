@@ -302,6 +302,8 @@ test("published okf-mcp reference bundle is complete, valid, and packaged", () =
   assert.equal(index.errors.length, 0);
   assert.equal(index.warnings.length, 0);
   assert.equal(index.concepts.length, 15);
+  assert.equal(index.bundles[0].okfVersion, "0.3");
+  assert.equal(index.validForProject, true);
   assert.equal(index.reserved.length, 1);
   assert.equal(index.byUri.has("okf://okf-mcp/overview/okf-mcp"), true);
   assert.equal(index.byUri.has("okf://okf-mcp/policies/authoring-safety"), true);
@@ -315,7 +317,8 @@ test("published okf-mcp reference bundle is complete, valid, and packaged", () =
     true,
   );
   assert.equal(searchConcepts(index, { query: "proposal" }).total > 0, true);
-  assert.equal(packageMetadata.files.includes("okf"), true);
+  assert.equal(packageMetadata.files.includes("okf/bundles/okf-mcp"), true);
+  assert.equal(packageMetadata.files.includes("okf"), false);
   assert.equal(packageMetadata.files.includes("okf.project.yaml"), true);
 });
 
@@ -1176,8 +1179,13 @@ test("MCP validation and required argument errors are surfaced", async (t) => {
   fs.writeFileSync(path.join(root, "bad.md"), "# Bad\n", "utf8");
   const { client } = await connectMcp(t, [`fixture=${root}`]);
   const validation = await callJson(client, "validate_bundle", { bundle: "fixture" });
-  assert.equal(validation.payload.diagnostics.some((entry) => entry.code === "missing_frontmatter"), true);
-  assert.equal(validation.payload.valid, false);
+  assert.equal(validation.payload.diagnostics.some((entry) => (
+    entry.code === "missing_frontmatter"
+    && entry.layer === "v0.3"
+    && entry.severity === "warning"
+  )), true);
+  assert.equal(validation.payload.conformant, true);
+  assert.equal(validation.payload.valid, true);
   const invalidArguments = await client.callTool({ name: "find_paths", arguments: {} });
   assert.equal(invalidArguments.isError, true);
   assert.match(invalidArguments.content[0].text, /Invalid arguments/);

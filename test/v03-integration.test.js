@@ -22,7 +22,7 @@ const { FileConceptStore } = require("../src/store");
 const { connectMcp } = require("./mcp-client");
 
 function tempRoot(t) {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), "okf-v02-integration-"));
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "okf-v03-integration-"));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   return root;
 }
@@ -49,7 +49,7 @@ function computationFixture(t) {
   const root = tempRoot(t);
   write(root, "index.md", [
     "---",
-    "okf_version: \"0.2\"",
+    "okf_version: \"0.3\"",
     "---",
     "",
     "# Finance",
@@ -96,12 +96,12 @@ function computationFixture(t) {
   return root;
 }
 
-test("v0.2 indexing exposes canonical aliases, semantic edges, inert assets, signals, and static computation tools", (t) => {
+test("v0.3 indexing exposes canonical aliases, semantic edges, inert assets, signals, and static computation tools", (t) => {
   const root = computationFixture(t);
   const index = buildIndex([{ id: "finance", root }], { asOf: "2026-08-11" });
   assert.equal(index.conformant, true);
   assert.equal(index.validForProject, true);
-  assert.equal(index.bundles[0].okfVersion, "0.2");
+  assert.equal(index.bundles[0].okfVersion, "0.3");
 
   const canonical = "okf://finance/computations/revenue";
   assert.equal(index.byUri.get(`${canonical}.md`).uri, canonical);
@@ -261,7 +261,7 @@ test("invalid UTF-8 in a text computation asset prevents static readiness", (t) 
   assert.equal(index.warnings.some((entry) => entry.code === "asset_invalid_utf8"), true);
 });
 
-test("MCP exposes v0.2 read tools by default and gates coordinated computation authoring separately", async (t) => {
+test("MCP exposes v0.3 read tools by default and gates coordinated computation authoring separately", async (t) => {
   const root = computationFixture(t);
   const readOnly = await connectMcp(t, [{ id: "finance", root }]);
   const readNames = (await readOnly.client.listTools()).tools.map((tool) => tool.name);
@@ -434,107 +434,171 @@ test("acceptance rejects a tampered metadata-only computation update", async (t)
   assert.doesNotMatch(fs.readFileSync(path.join(root, "computations/revenue.md"), "utf8"), /tampered-runtime/);
 });
 
-test("Stage-A migration creates a manifest and per-file proposals without automatic acceptance", async (t) => {
+test("v0.3 admission creates one manifest and one version-declaration proposal without changing the bundle", async (t) => {
   const projectRoot = tempRoot(t);
   const bundle = path.join(projectRoot, "bundle");
   fs.mkdirSync(bundle, { recursive: true });
-  write(bundle, "index.md", "# Legacy\n\n- [Metric](metric.md)\n");
-  write(bundle, "metric.md", markdown([
+  const originalIndex = markdown([
+    "title: Legacy Finance",
+    "description: Finance knowledge",
+    "license: CC-BY-4.0",
+    "x-owner: finance",
+  ], "# Legacy\n\n- [Metric](metric.md)");
+  const originalMetric = markdown([
     "type: Metric",
     "timestamp: 2026-05-28T22:53:05Z",
-  ], "# Metric\n\n# Citations\n\n- [Policy](https://example.test/policy)"));
+  ], "# Metric\n\n# Citations\n\n- [Policy](https://example.test/policy)");
+  write(bundle, "index.md", originalIndex);
+  write(bundle, "metric.md", originalMetric);
+  const rootBefore = buildIndex([{ id: "legacy", root: bundle }], { relationTypes: [] })
+    .documents.find((doc) => doc.path === "index.md");
   const store = new FileConceptStore({
     bundles: [{ id: "legacy", root: bundle }],
     relationTypes: [],
     proposalRoot: path.join(projectRoot, ".okf-proposals"),
   });
   const service = new ConceptAuthoringService(store);
-  const before = fs.readFileSync(path.join(bundle, "metric.md"), "utf8");
-  const result = await service.proposeV02Migration({
+
+  const result = await service.proposeV03Migration({
     bundle: "legacy",
-    actorMappings: {
-      "okf://legacy/metric": { by: "human:catalog-owner", confirmed: true },
-    },
+    message: "Reviewed admission",
   });
   assert.equal(result.created, true);
-  assert.equal(result.proposals.length, 2);
+  assert.equal(result.noChange, undefined);
+  assert.equal(result.proposals.length, 1);
+  assert.equal(result.proposals[0].op, "migration_index");
+  assert.deepEqual(result.proposals[0].frontmatter, { okf_version: "0.3" });
+  assert.deepEqual(result.proposals[0].prerequisites, []);
   assert.equal(result.proposals.every((proposal) => proposal.status === "proposed"), true);
-  assert.equal(fs.readFileSync(path.join(bundle, "metric.md"), "utf8"), before);
+  assert.equal(result.manifest.kind, "okf-v0.3-admission");
+  assert.equal(result.manifest.proposalIds.length, 1);
+  assert.equal(result.manifest.proposalIds[0], result.proposals[0].id);
   assert.equal(fs.existsSync(path.join(store.proposalRoot, "migrations", `${result.manifest.id}.json`)), true);
+  assert.equal(fs.readFileSync(path.join(bundle, "index.md"), "utf8"), originalIndex);
+  assert.equal(fs.readFileSync(path.join(bundle, "metric.md"), "utf8"), originalMetric);
+  assert.equal(result.proposals.some((proposal) => proposal.op === "update"), false);
+
+  const accepted = await service.acceptProposal({ proposalId: result.proposals[0].id });
+  assert.equal(accepted.accepted, true);
+  const admittedIndex = fs.readFileSync(path.join(bundle, "index.md"), "utf8");
+  assert.match(admittedIndex, /okf_version: ['\"]0\.3['\"]/);
+  assert.match(admittedIndex, /title: Legacy Finance/);
+  assert.match(admittedIndex, /license: CC-BY-4\.0/);
+  assert.match(admittedIndex, /x-owner: finance/);
+  const admittedRoot = buildIndex([{ id: "legacy", root: bundle }], { relationTypes: [] })
+    .documents.find((doc) => doc.path === "index.md");
+  assert.equal(admittedRoot.frontmatter.okf_version, "0.3");
+  assert.equal(admittedRoot.body, rootBefore.body);
+  assert.equal(admittedRoot.frontmatter.title, rootBefore.frontmatter.title);
+  assert.equal(admittedRoot.frontmatter.description, rootBefore.frontmatter.description);
+  assert.equal(admittedRoot.frontmatter.license, rootBefore.frontmatter.license);
+  assert.equal(admittedRoot.frontmatter["x-owner"], rootBefore.frontmatter["x-owner"]);
+  assert.equal(fs.readFileSync(path.join(bundle, "metric.md"), "utf8"), originalMetric);
+
+  const repeated = await service.proposeV03Migration({ bundle: "legacy" });
+  assert.equal(repeated.created, false);
+  assert.equal(repeated.noChange, true);
+  assert.equal(repeated.plan.steps.length, 0);
 });
 
-test("Stage-A can propose metadata-only updates for existing Attested Computations", async (t) => {
+test("declared v0.2 is rejected while declared v0.3 is a no-op", async (t) => {
   const projectRoot = tempRoot(t);
-  const bundle = path.join(projectRoot, "bundle");
-  fs.mkdirSync(bundle, { recursive: true });
-  write(bundle, "index.md", "# Legacy\n\n- [Compute](compute.md)\n- [Runner](runner.md)\n- [Attester](attester.md)\n");
-  write(bundle, "runner.md", markdown(["type: Execution Skill"], "# Runner"));
-  write(bundle, "attester.md", markdown(["type: Attester"], "# Attester"));
-  write(bundle, "compute.md", markdown([
-    "type: Attested Computation",
-    "timestamp: 2026-08-11T10:00Z",
-    "runtime: sqlite",
-    "executor:",
-    "  resource: runner.md",
-    "  receipt: [result]",
-    "attester:",
-    "  resource: attester.md",
-  ], "# Compute\n\n# Computation\n\n```sql\nSELECT 1;\n```"));
-  const store = new FileConceptStore({
-    bundles: [{ id: "legacy-compute", root: bundle }],
+  const v02Bundle = path.join(projectRoot, "v02");
+  const v03Bundle = path.join(projectRoot, "v03");
+  fs.mkdirSync(v02Bundle, { recursive: true });
+  fs.mkdirSync(v03Bundle, { recursive: true });
+  write(v02Bundle, "index.md", markdown(["okf_version: \"0.2\""], "# V02\n\n- [Item](item.md)"));
+  write(v03Bundle, "index.md", markdown(["okf_version: \"0.3\""], "# V03\n\n- [Item](item.md)"));
+  const v02Store = new FileConceptStore({
+    bundles: [{ id: "v02", root: v02Bundle }],
     relationTypes: [],
-    proposalRoot: path.join(projectRoot, ".okf-proposals"),
+    proposalRoot: path.join(projectRoot, ".okf-proposals-v02"),
   });
-  const service = new ConceptAuthoringService(store);
-  const result = await service.proposeV02Migration({
-    bundle: "legacy-compute",
-    actorMappings: {
-      "okf://legacy-compute/compute": { by: "human:catalog-owner", confirmed: true },
-    },
+  const v03Store = new FileConceptStore({
+    bundles: [{ id: "v03", root: v03Bundle }],
+    relationTypes: [],
+    proposalRoot: path.join(projectRoot, ".okf-proposals-v03"),
   });
-  assert.equal(result.created, true);
-  assert.equal(result.proposals[0].op, "update");
-  assert.deepEqual(result.proposals[0].frontmatter.generated, {
-    by: "human:catalog-owner",
-    at: "2026-08-11T10:00Z",
-  });
-  assert.equal(result.proposals[0].frontmatter.runtime, "sqlite");
+
+  const rejected = await new ConceptAuthoringService(v02Store).proposeV03Migration({ bundle: "v02" });
+  assert.equal(rejected.created, false);
+  assert.equal(rejected.noChange, undefined);
+  assert.equal(rejected.plan.ready, false);
+  assert.equal(rejected.plan.report.supportedVersion, false);
+  assert.equal(rejected.plan.report.blockers.some((entry) => entry.code === "unsupported_okf_version"), true);
+  assert.equal(fs.existsSync(path.join(v02Store.proposalRoot, "migrations")), false);
+
+  const noOp = await new ConceptAuthoringService(v03Store).proposeV03Migration({ bundle: "v03" });
+  assert.equal(noOp.created, false);
+  assert.equal(noOp.noChange, true);
+  assert.equal(noOp.plan.report.classification, "v0.3");
+  assert.equal(noOp.plan.steps.length, 0);
+  assert.equal(fs.existsSync(path.join(v03Store.proposalRoot, "migrations")), false);
 });
 
-test("migration index acceptance rejects a tampered version declaration", async (t) => {
+test("migration acceptance rejects tampered version, root metadata, and body without writing", async (t) => {
   const projectRoot = tempRoot(t);
-  const bundle = path.join(projectRoot, "bundle");
-  fs.mkdirSync(bundle, { recursive: true });
-  write(bundle, "index.md", "# Legacy\n\n- [Metric](metric.md)\n");
-  write(bundle, "metric.md", markdown([
-    "type: Metric",
-    "timestamp: 2026-05-28T22:53:05Z",
-  ], "# Metric"));
-  const proposalRoot = path.join(projectRoot, ".okf-proposals");
-  const store = new FileConceptStore({ bundles: [{ id: "tamper", root: bundle }], relationTypes: [], proposalRoot });
-  const service = new ConceptAuthoringService(store);
-  const result = await service.proposeV02Migration({
-    bundle: "tamper",
-    actorMappings: { "okf://tamper/metric": { by: "human:owner", confirmed: true } },
-  });
-  const child = result.proposals.find((proposal) => proposal.op === "update");
-  const version = result.proposals.find((proposal) => proposal.op === "migration_index");
-  assert.equal((await service.acceptProposal({ proposalId: child.id })).accepted, true);
-  const file = path.join(proposalRoot, `${version.id}.json`);
-  const stored = JSON.parse(fs.readFileSync(file, "utf8"));
-  stored.frontmatter.okf_version = "0.1";
-  stored.markdown = stored.markdown.replace('okf_version: "0.2"', 'okf_version: "0.1"');
-  fs.writeFileSync(file, JSON.stringify(stored, null, 2) + "\n", "utf8");
+  const cases = [
+    {
+      name: "version",
+      tamper(proposal) {
+        proposal.frontmatter.okf_version = "0.2";
+        proposal.markdown = proposal.markdown.replace(/okf_version: ['"]0\.3['"]/, 'okf_version: "0.2"');
+      },
+    },
+    {
+      name: "metadata",
+      tamper(proposal) {
+        proposal.markdown = proposal.markdown.replace("title: Finance", "title: Tampered");
+      },
+    },
+    {
+      name: "body",
+      tamper(proposal) {
+        proposal.markdown = proposal.markdown.replace("# Finance", "# Tampered");
+      },
+    },
+  ];
 
-  const accepted = await service.acceptProposal({ proposalId: version.id });
-  assert.equal(accepted.accepted, false);
-  assert.equal(accepted.validation.errors.some((entry) => entry.code === "invalid_migration_version_declaration"), true);
-  assert.doesNotMatch(fs.readFileSync(path.join(bundle, "index.md"), "utf8"), /okf_version/);
+  for (const scenario of cases) {
+    await t.test(scenario.name, async (subtest) => {
+      const caseRoot = path.join(projectRoot, scenario.name);
+      const bundle = path.join(caseRoot, "bundle");
+      fs.mkdirSync(bundle, { recursive: true });
+      const originalIndex = markdown([
+        "title: Finance",
+        "x-owner: finance",
+      ], "# Finance\n\n- [Item](item.md)");
+      write(bundle, "index.md", originalIndex);
+      const proposalRoot = path.join(caseRoot, ".okf-proposals");
+      const store = new FileConceptStore({
+        bundles: [{ id: scenario.name, root: bundle }],
+        relationTypes: [],
+        proposalRoot,
+      });
+      const service = new ConceptAuthoringService(store);
+      const result = await service.proposeV03Migration({ bundle: scenario.name });
+      assert.equal(result.created, true);
+      const proposal = result.proposals[0];
+      const file = path.join(proposalRoot, `${proposal.id}.json`);
+      const stored = JSON.parse(fs.readFileSync(file, "utf8"));
+      scenario.tamper(stored);
+      fs.writeFileSync(file, JSON.stringify(stored, null, 2) + "\n", "utf8");
+
+      const accepted = await service.acceptProposal({ proposalId: proposal.id });
+      assert.equal(accepted.accepted, false);
+      assert.equal(accepted.validation.errors.some((entry) => (
+        entry.code === "invalid_migration_version_declaration"
+      )), true);
+      assert.equal(fs.readFileSync(path.join(bundle, "index.md"), "utf8"), originalIndex);
+      subtest.after(() => {});
+    });
+  }
 });
 
 test("remote loading uses two passes and fetches only explicitly referenced inert assets", async () => {
   const files = new Map([
-    ["okf/bundle/index.md", "---\nokf_version: \"0.2\"\n---\n\n# Remote\n\n- [Compute](computations/revenue.md)\n"],
+    ["okf/bundle/index.md", "---\nokf_version: \"0.3\"\n---\n\n# Remote\n\n- [Compute](computations/revenue.md)\n"],
     ["okf/bundle/computations/revenue.md", markdown([
       "type: Attested Computation",
       "runtime: sqlite",

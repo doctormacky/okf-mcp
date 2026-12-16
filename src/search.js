@@ -1,7 +1,7 @@
 "use strict";
 
 const { conceptSummary } = require("./indexer");
-const { normalizeV02Signals } = require("./v02");
+const { normalizeV03Signals } = require("./signals");
 const { resolveConcept } = require("./indexer");
 const { normalizeSearchQuery, prepareSearchIndex } = require("./search-index");
 
@@ -97,7 +97,7 @@ function signalsForDoc(doc, asOf) {
   if (!asOf) {
     return doc.signals || {};
   }
-  const signals = normalizeV02Signals(doc, { asOf });
+  const signals = normalizeV03Signals(doc, { asOf });
   if (signals.computation && doc.signals && doc.signals.computation) {
     signals.computation.structuralReady = signals.computation.ready;
     signals.computation.assetsReady = doc.signals.computation.assetsReady;
@@ -229,10 +229,13 @@ function searchConcepts(index, options) {
       const signals = signalsForDoc(entry.doc, config.asOf);
       summary.signals = Object.assign({}, summary.signals, {
         status: signals.status,
+        statusKnown: signals.statusKnown,
+        currentKnowledge: signals.currentKnowledge,
         staleAfter: signals.staleAfter,
         freshness: signals.freshness,
         asOf: signals.asOf,
         trustTier: signals.trustTier,
+        verificationValid: signals.verificationValid,
       });
     }
     return Object.assign(summary, {

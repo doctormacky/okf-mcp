@@ -36,7 +36,7 @@ function makeRoot(alphaExtra) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "okf-live-authoring-"));
   write(root, "index.md", [
     "---",
-    "okf_version: \"0.2\"",
+    "okf_version: \"0.3\"",
     "---",
     "",
     "# Test catalog",
@@ -352,7 +352,7 @@ test("configured generator outputs and computation contracts cannot be authored 
   const bundle = path.join(projectRoot, "bundle");
   fs.mkdirSync(path.join(projectRoot, "source"), { recursive: true });
   fs.mkdirSync(bundle, { recursive: true });
-  write(bundle, "index.md", "---\nokf_version: \"0.2\"\n---\n\n# Project\n");
+  write(bundle, "index.md", "---\nokf_version: \"0.3\"\n---\n\n# Project\n");
   write(bundle, "generated/owned.md", concept("Generated Output"));
   write(projectRoot, "okf.project.yaml", [
     "project: LiveProject",

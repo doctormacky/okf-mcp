@@ -14,11 +14,16 @@ handoff between Skills.
 | [okf-bundle-business](../.agents/skills/okf-bundle-business/) | Add or correct Business knowledge in a query-ready Bundle | “Add buyer aliases to Customers and document order-state codes” |
 | [okf-nl2sql](../.agents/skills/okf-nl2sql/) | Turn business questions into single-source read-only SQL and real results | “What were net sales after refunds by store last month?” |
 | [okf-knowledge-publisher](../.agents/skills/okf-knowledge-publisher/) | Preview, confirm, and publish a central OKF snapshot | “Dry-run this workspace and wait for approval before publishing” |
-| [okf-v02-migration](../.agents/skills/okf-v02-migration/) | Check and migrate legacy OKF v0.1 content | “Preview this catalog's v0.2 migration” |
+| [okf-v03-migration](../.agents/skills/okf-v03-migration/) | Check whether an undeclared Bundle is ready for OKF v0.3 admission and prepare a review-only version-declaration proposal | “Check whether /data/catalog is ready for OKF v0.3 admission” |
 
 These capabilities can participate in a larger workflow, but composition is a
 user or Agent Host decision, not an installation dependency. A Skill reports a
 missing capability directly instead of assuming another Skill is available.
+
+`okf-v03-migration` does not convert legacy metadata or rewrite concepts. It
+checks only undeclared, ready Bundles and can propose adding the exact
+`okf_version: "0.3"` declaration to the bundle-root `index.md`. Bundles declaring
+`0.1` or `0.2` are rejected, and a person must explicitly accept the proposal.
 
 ## `okf-dbexplain`
 

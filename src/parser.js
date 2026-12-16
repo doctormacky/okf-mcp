@@ -3,8 +3,26 @@
 const fs = require("fs");
 const path = require("path");
 const yaml = require("js-yaml");
-const { normalizeV02Signals } = require("./v02");
+const { normalizeV03Signals } = require("./signals");
 const { markdownStructure, nodeText } = require("./markdown");
+
+const V03_VERSION = "0.3";
+
+function hasOwn(value, key) {
+  return Boolean(value && Object.prototype.hasOwnProperty.call(value, key));
+}
+
+function classifyOkfVersion(frontmatter) {
+  const declared = hasOwn(frontmatter, "okf_version");
+  const value = declared ? frontmatter.okf_version : undefined;
+  const supported = declared && typeof value === "string" && value === V03_VERSION;
+  return {
+    declared,
+    value,
+    supported,
+    status: !declared ? "undeclared" : (supported ? "understood" : "unsupported"),
+  };
+}
 
 function normalizeSlashes(value) {
   return String(value || "").replace(/\\/g, "/");
@@ -174,26 +192,45 @@ function validateReservedIndex(bundle, relativePath, split) {
         "Only a bundle-root index.md may declare frontmatter.",
       ));
     } else {
-      const keys = Object.keys(split.frontmatter);
-      if (keys.some((key) => key !== "okf_version")) {
-        diagnostics.push(conformanceDiagnostic(
-          bundle,
-          relativePath,
-          "reserved_index_invalid_frontmatter",
-          "Bundle-root index.md frontmatter may contain only okf_version.",
-        ));
+      const version = classifyOkfVersion(split.frontmatter);
+      let invalidVersion = false;
+      if (version.declared) {
+        invalidVersion = version.value === null
+          || version.value === undefined
+          || Array.isArray(version.value)
+          || (typeof version.value === "object" && version.value !== null)
+          || (typeof version.value === "string" && version.value.trim() === "");
+        if (invalidVersion) {
+          diagnostics.push(conformanceDiagnostic(
+            bundle,
+            relativePath,
+            "reserved_index_invalid_okf_version",
+            'Bundle-root index.md okf_version must be the quoted string okf_version: "0.3" when declared.',
+          ));
+        }
       }
-      if (
-        !Object.prototype.hasOwnProperty.call(split.frontmatter, "okf_version")
-        || split.frontmatter.okf_version === null
-        || typeof split.frontmatter.okf_version === "object"
-        || String(split.frontmatter.okf_version).trim() === ""
-      ) {
+      ["title", "description", "license"].forEach((key) => {
+        if (!hasOwn(split.frontmatter, key)) {
+          return;
+        }
+        const value = split.frontmatter[key];
+        if (value === null || value === undefined || Array.isArray(value)
+          || (typeof value === "object" && value !== null)
+          || String(value).trim() === "") {
+          diagnostics.push(conformanceDiagnostic(
+            bundle,
+            relativePath,
+            "reserved_index_invalid_metadata",
+            `Bundle-root index.md ${key} must be a non-empty scalar when present.`,
+          ));
+        }
+      });
+      if (version.declared && !version.supported && !invalidVersion) {
         diagnostics.push(conformanceDiagnostic(
           bundle,
           relativePath,
-          "reserved_index_invalid_okf_version",
-          "Bundle-root index.md frontmatter must declare a non-empty scalar okf_version.",
+          "unsupported_okf_version",
+          'This runtime accepts OKF v0.3 bundles only; okf_version must be the quoted string okf_version: "0.3"; declared okf_version was ' + String(version.value) + ".",
         ));
       }
     }
@@ -348,27 +385,27 @@ function parseMarkdownText(bundle, relativePath, text, sourcePath, options) {
   const split = splitFrontmatter(text);
   const frontmatter = split.frontmatter || {};
   const warnings = [];
-  if (!reserved && !split.frontmatter) {
-    warnings.push({ code: "missing_frontmatter", path: relativePath, message: "Concept file has no YAML frontmatter." });
-  }
   const validType = typeof frontmatter.type === "string" && frontmatter.type.trim() !== "";
-  if (!reserved && !validType) {
-    warnings.push({ code: "missing_type", path: relativePath, message: "Concept file type must be a non-empty string." });
+  const kind = reserved ? "reserved" : (split.frontmatter && validType ? "concept" : "document");
+  if (kind === "document" && !split.frontmatter) {
+    warnings.push({ code: "missing_frontmatter", severity: "warning", layer: "v0.3", path: relativePath, message: "Markdown file has no YAML frontmatter and is not an OKF concept; it was skipped." });
+  } else if (kind === "document") {
+    warnings.push({ code: "missing_type", severity: "warning", layer: "v0.3", path: relativePath, message: "Markdown file has no non-empty type and is not an OKF concept; it was skipped." });
   }
   const hasCustomId = Object.prototype.hasOwnProperty.call(frontmatter, "id");
   const customIdValid = hasCustomId && validOkfConceptUri(frontmatter.id);
-  if (!reserved && hasCustomId && !customIdValid) {
+  if (kind === "concept" && hasCustomId && !customIdValid) {
     warnings.push({
       code: "invalid_id",
+      severity: "warning",
+      layer: "project",
       path: relativePath,
       message: "Concept id must match okf://<bundle>/<concept-id> with non-empty safe path segments.",
     });
   }
   const conformanceDiagnostics = reserved
     ? validateReservedDocument(bundle, relativePath, split)
-    : warnings
-      .filter((warning) => warning.code === "missing_frontmatter" || warning.code === "missing_type")
-      .map((warning) => conformanceDiagnostic(bundle, relativePath, warning.code, warning.message));
+    : [];
   const title = frontmatter.title || extractTitle(split.body, path.basename(relativePath).replace(/\.md$/i, ""));
   const pathUri = `okf://${bundle.id}/${relativePath}`;
   const conceptId = reserved
@@ -376,14 +413,17 @@ function parseMarkdownText(bundle, relativePath, text, sourcePath, options) {
     : normalizeSlashes(relativePath).replace(/\.md$/i, "");
   const uri = `okf://${bundle.id}/${conceptId}`;
   const customId = customIdValid ? frontmatter.id : null;
-  const signals = normalizeV02Signals({ frontmatter, body: split.body }, {
+  const signals = normalizeV03Signals({ frontmatter, body: split.body }, {
     asOf: options && options.asOf,
   });
-  const v02Diagnostics = signals.diagnostics.map((entry) => Object.assign({
+  const signalDiagnostics = signals.diagnostics.map((entry) => Object.assign({
     bundle: bundle.id,
     path: relativePath,
   }, entry));
-  warnings.push.apply(warnings, v02Diagnostics);
+  warnings.push.apply(warnings, signalDiagnostics);
+  const tags = typeof frontmatter.tags === "string"
+    ? [frontmatter.tags]
+    : (Array.isArray(frontmatter.tags) ? frontmatter.tags.map(String) : []);
   return {
     bundle: bundle.id,
     bundleRoot: bundle.root,
@@ -395,7 +435,7 @@ function parseMarkdownText(bundle, relativePath, text, sourcePath, options) {
     customId,
     uriAliases: Array.from(new Set([pathUri, customId].filter((alias) => alias && alias !== uri))),
     reserved,
-    kind: reserved ? "reserved" : "concept",
+    kind,
     frontmatter,
     rawFrontmatter: split.rawFrontmatter,
     body: split.body,
@@ -403,16 +443,17 @@ function parseMarkdownText(bundle, relativePath, text, sourcePath, options) {
     type: validType ? frontmatter.type : null,
     title,
     description: frontmatter.description || "",
-    tags: Array.isArray(frontmatter.tags) ? frontmatter.tags.map(String) : [],
+    tags,
     aliases: Array.isArray(frontmatter.aliases) ? frontmatter.aliases.map(String) : [],
     relations: Array.isArray(frontmatter.relations) ? frontmatter.relations : [],
     signals,
-    v02Diagnostics,
+    signalDiagnostics,
+    v03Diagnostics: signalDiagnostics,
     links: extractMarkdownLinks(split.body),
     warnings,
     diagnostics: conformanceDiagnostics,
     conformanceDiagnostics,
-    valid: reserved || validType,
+    valid: kind === "concept" || reserved,
   };
 }
 
@@ -432,6 +473,8 @@ function parseMarkdownFile(bundle, absolutePath, options) {
 }
 
 module.exports = {
+  V03_VERSION,
+  classifyOkfVersion,
   extractMarkdownLinks,
   extractTitle,
   isReservedPath,

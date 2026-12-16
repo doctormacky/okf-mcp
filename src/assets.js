@@ -70,6 +70,10 @@ function normalizeSlashes(value) {
   return String(value || "").replace(/\\/g, "/");
 }
 
+function hasDotSegment(value) {
+  return normalizeSlashes(value).split("/").some((segment) => segment.startsWith("."));
+}
+
 function assetKey(bundle, relativePath) {
   return `${String(bundle || "")}:${normalizeSlashes(relativePath)}`;
 }
@@ -114,7 +118,7 @@ function documentValue(document, key) {
     document,
     document && document.signals,
     document && document.normalized,
-    document && document.v02,
+    document && document.v03,
     document && document.frontmatter,
     document && document.metadata,
   ];
@@ -128,6 +132,9 @@ function documentValue(document, key) {
 
 function collectAssetReferences(document) {
   if (!document || typeof document !== "object") {
+    return [];
+  }
+  if (document.kind && document.kind !== "concept") {
     return [];
   }
   const bundle = String(document.bundle || "").trim();
@@ -210,6 +217,9 @@ function resolveBundleAssetPath(bundleRoot, fromPath, reference) {
   if (!relative || relative === "." || relative === ".." || relative.startsWith("../") || path.posix.isAbsolute(relative)) {
     throw new AssetRegistryError("asset_outside_root", `Referenced asset resolves outside bundle root: ${raw}`);
   }
+  if (hasDotSegment(relative)) {
+    throw new AssetRegistryError("asset_invalid_reference", `Referenced asset uses a hidden path segment: ${raw}`);
+  }
 
   const absolutePath = path.resolve(root, ...relative.split("/"));
   if (!isInsidePath(root, absolutePath)) {
@@ -223,12 +233,24 @@ function resolveBundleAssetPath(bundleRoot, fromPath, reference) {
 }
 
 function inspectAssetPath(root, relativePath) {
+  const inspected = inspectBundlePath(root, relativePath);
+  if (inspected.kind !== "file") {
+    throw new AssetRegistryError("asset_not_file", `Referenced asset is not a regular file: ${relativePath}`);
+  }
+  return inspected;
+}
+
+function inspectBundlePath(root, relativePath) {
+  if (!root) {
+    throw new AssetRegistryError("asset_bundle_root_missing", "Referenced asset has no local bundle root.");
+  }
+  const resolvedRoot = path.resolve(root);
   let rootStat;
   try {
-    rootStat = fs.lstatSync(root);
+    rootStat = fs.lstatSync(resolvedRoot);
   } catch (error) {
     if (error && error.code === "ENOENT") {
-      throw new AssetRegistryError("asset_bundle_root_missing", `Bundle root does not exist: ${root}`);
+      throw new AssetRegistryError("asset_bundle_root_missing", `Bundle root does not exist: ${resolvedRoot}`);
     }
     throw error;
   }
@@ -236,11 +258,32 @@ function inspectAssetPath(root, relativePath) {
     throw new AssetRegistryError("asset_symlink", "Referenced assets cannot use a symbolic-link bundle root.");
   }
   if (!rootStat.isDirectory()) {
-    throw new AssetRegistryError("asset_bundle_root_invalid", `Bundle root is not a directory: ${root}`);
+    throw new AssetRegistryError("asset_bundle_root_invalid", `Bundle root is not a directory: ${resolvedRoot}`);
   }
 
-  const segments = normalizeSlashes(relativePath).split("/");
-  let current = root;
+  let normalizedPath = path.posix.normalize(normalizeSlashes(relativePath || "").replace(/^\/+/, ""));
+  normalizedPath = normalizedPath.replace(/\/+$/g, "");
+  if (normalizedPath === ".") {
+    normalizedPath = "";
+  }
+  if (normalizedPath === ".." || normalizedPath.startsWith("../") || path.posix.isAbsolute(normalizedPath)) {
+    throw new AssetRegistryError("asset_outside_root", `Bundle path resolves outside bundle root: ${relativePath}`);
+  }
+  if (normalizedPath && hasDotSegment(normalizedPath)) {
+    throw new AssetRegistryError("asset_invalid_reference", `Bundle path uses a hidden path segment: ${relativePath}`);
+  }
+  if (!normalizedPath) {
+    return {
+      root: resolvedRoot,
+      path: "",
+      absolutePath: resolvedRoot,
+      kind: "directory",
+    };
+  }
+
+  const segments = normalizedPath.split("/");
+  let current = resolvedRoot;
+  let finalStat;
   for (let index = 0; index < segments.length; index += 1) {
     current = path.join(current, segments[index]);
     let stat;
@@ -252,16 +295,20 @@ function inspectAssetPath(root, relativePath) {
       }
       throw error;
     }
+    finalStat = stat;
     if (stat.isSymbolicLink()) {
       throw new AssetRegistryError("asset_symlink", `Referenced asset path traverses a symbolic link: ${relativePath}`);
     }
     if (index < segments.length - 1 && !stat.isDirectory()) {
       throw new AssetRegistryError("asset_path_component_not_directory", `Referenced asset path has a non-directory component: ${relativePath}`);
     }
-    if (index === segments.length - 1 && !stat.isFile()) {
-      throw new AssetRegistryError("asset_not_file", `Referenced asset is not a regular file: ${relativePath}`);
-    }
   }
+  return {
+    root: resolvedRoot,
+    path: normalizedPath,
+    absolutePath: current,
+    kind: finalStat.isDirectory() ? "directory" : finalStat.isFile() ? "file" : "other",
+  };
 }
 
 function mimeTypeForPath(relativePath) {
@@ -461,6 +508,8 @@ module.exports = {
   buildAssetRegistry,
   classifyAssetContent,
   collectAssetReferences,
+  inspectAssetPath,
+  inspectBundlePath,
   isExternalReference,
   isLocalAssetReference,
   mimeIsText,

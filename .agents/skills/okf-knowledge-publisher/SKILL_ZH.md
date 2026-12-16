@@ -1,6 +1,6 @@
 ---
 name: okf-knowledge-publisher
-description: 当用户希望通过受控 workspace 流程发布或更新中心 OKF v0.2 知识库时使用此技能：下载当前快照、预览服务器端变更、要求明确确认、通过 okf knowledge CLI 提交，并通过远程 MCP 验证。不要仅为读取已发布知识或编辑本地数据库 Bundle 使用此技能。
+description: 当用户希望通过受控 workspace 流程发布或更新中心 OKF v0.3 知识库时使用此技能：下载当前快照、预览服务器端变更、要求明确确认、通过 okf knowledge CLI 提交，并通过远程 MCP 验证。不要仅为读取已发布知识或编辑本地数据库 Bundle 使用此技能。
 ---
 
 # 发布 OKF 知识
@@ -51,11 +51,12 @@ Hosted service 中有多个可写 Bundle 时，再传入已确认的 `--bundle <
 
 ## 4. 本地丰富
 
-遵循 OKF v0.2 规则：
+遵循 OKF v0.3 规则：
 
 - 每个非保留 Markdown Concept 都有 YAML frontmatter 和非空 `type`；
 - 保留未知 frontmatter 和扩展字段；
-- 优先使用原生 v0.2 `generated`、`sources`、生命周期和 relation 字段；
+- 只在 Bundle 根 `index.md` 使用带引号的声明 `okf_version: "0.3"`；YAML 数字值及其他版本都会被拒绝；
+- 优先使用原生 v0.3 的 `generated`、`sources`、`usage_window`、`verified`、生命周期（`status`、`stale_after`）和 relation 字段；不编造 source 或 verification，也不把旧 `timestamp` 或 `Citations` 当作 v0.3 trust；
 - 使用安全的 Bundle 相对 Markdown 路径；
 - 不编造事实、schema、URL、source 或标识符；
 - 更新时保持 Concept 路径稳定；

@@ -18,6 +18,6 @@
   {"split":"train","should_trigger":false,"query":"帮我优化这条 SQL 的执行计划"},
   {"split":"validation","should_trigger":false,"query":"发布刚刚修改完的 OKF 知识到 hosted 服务"},
   {"split":"validation","should_trigger":false,"query":"show me the top ten products by actual sales this week"},
-  {"split":"validation","should_trigger":false,"query":"检查这个 Bundle 是否符合 OKF v0.2，不要丰富 Business"},
+  {"split":"validation","should_trigger":false,"query":"检查这个 Bundle 是否符合 OKF v0.3，不要丰富 Business"},
   {"split":"validation","should_trigger":false,"query":"把 Redis 里的 key 按前缀统计一下"}
 ]

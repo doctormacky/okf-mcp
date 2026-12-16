@@ -40,6 +40,44 @@ function run(command, args, options) {
   return result;
 }
 
+const STANDARD_TOOL_NAMES = [
+  "query_objects",
+  "get_provenance",
+  "list_actions",
+  "preview_action",
+  "execute_action",
+  "get_action_status",
+];
+const ASSISTANT_TOOL_NAMES = [
+  "okf_validate_concept",
+  "okf_suggest_concept_path",
+  "okf_list_proposals",
+  "okf_get_proposal",
+];
+
+function assertToolSurface(tools, { rootMode }) {
+  const toolNames = tools.tools.map((tool) => tool.name);
+  for (const name of STANDARD_TOOL_NAMES) {
+    assert.equal(
+      toolNames.filter((registered) => registered === name).length,
+      1,
+      `${name} must be registered exactly once`,
+    );
+  }
+  assert.equal(
+    toolNames.includes("check_v02_migration"),
+    false,
+    "check_v02_migration must not be registered",
+  );
+  for (const name of ASSISTANT_TOOL_NAMES) {
+    assert.equal(
+      toolNames.filter((registered) => registered === name).length,
+      rootMode ? 1 : 0,
+      `${name} must ${rootMode ? "be registered exactly once" : "not be registered"}`,
+    );
+  }
+}
+
 async function smokeMcp(okfMcp, installedRoot, mode) {
   const transport = new StdioClientTransport({
     command: okfMcp,
@@ -66,8 +104,11 @@ async function smokeMcp(okfMcp, installedRoot, mode) {
     assert.equal(client.getServerVersion().version, packageMetadata.version);
 
     const tools = await client.listTools();
+    assertToolSurface(tools, { rootMode: true });
     const toolNames = tools.tools.map((tool) => tool.name);
-    assert.equal(toolNames.includes("get_concept"), true);
+    for (const name of ["get_concept", "check_v03_migration"]) {
+      assert.equal(toolNames.filter((tool) => tool === name).length, 1, name);
+    }
     assert.equal(toolNames.includes("okf_accept_proposal"), false);
     assert.equal(toolNames.includes("okf_validate_changes"), false);
     assert.equal(toolNames.includes("okf_apply_changes"), false);
@@ -205,6 +246,7 @@ async function smokeHosted(okfMcp, installedRoot) {
     try {
       await client.connect(transport);
       const tools = await client.listTools();
+      assertToolSurface(tools, { rootMode: false });
       assert.equal(tools.tools.some((tool) => tool.name === "get_concept"), true);
       assert.equal(tools.tools.some((tool) => tool.name === "okf_apply_changes"), false);
       const concept = await client.callTool({
@@ -286,9 +328,17 @@ async function main() {
     assert.equal(packedPaths.has("okf/bundles/okf-mcp/index.md"), true);
     assert.equal(packedPaths.has("server.json"), true);
     assert.equal(packedPaths.has("src/dbexplain.js"), true);
-    assert.equal(packedPaths.has(".agents/skills/okf-v02-migration/SKILL.md"), true);
-    assert.equal(packedPaths.has(".agents/skills/okf-v02-migration/agents/openai.yaml"), true);
-    assert.equal(packedPaths.has(".agents/skills/okf-v02-migration/references/field-mapping.md"), true);
+    assert.equal(packedPaths.has(".agents/skills/okf-v03-migration/SKILL.md"), true);
+    assert.equal(packedPaths.has(".agents/skills/okf-v03-migration/agents/openai.yaml"), true);
+    assert.equal(packedPaths.has(".agents/skills/okf-v03-migration/references/version-declaration.md"), true);
+    assert.equal(packedPaths.has(".agents/skills/okf-v02-migration/SKILL.md"), false);
+    assert.equal(packedPaths.has("docs/OKF_V03_MCP_TOOLS_ZH.md"), true);
+    assert.equal(packedPaths.has("okf/bundles/okf-mcp/workflows/v03-migration.md"), true);
+    assert.equal(packedPaths.has("okf/bundles/okf-mcp/workflows/v02-migration.md"), false);
+    assert.equal(packedPaths.has("src/v02.js"), false);
+    for (const entry of packedPaths) {
+      if (entry.startsWith("docs/")) assert.ok(packageMetadata.files.includes(entry), entry);
+    }
     assert.equal(packedPaths.has(".agents/skills/okf-dbexplain/SKILL.md"), true);
     assert.equal(packedPaths.has(".agents/skills/okf-dbexplain/agents/openai.yaml"), true);
     assert.equal(packedPaths.has(".agents/skills/okf-dbexplain/references/sync.md"), true);

@@ -1,6 +1,6 @@
 ---
 name: okf-knowledge-publisher
-description: Use this skill when the user wants to publish or update the central OKF v0.2 knowledge base through a controlled workspace workflow that downloads the current snapshot, previews server-side changes, requires explicit confirmation, submits through the okf knowledge CLI, and verifies through remote MCP. Do not use merely to read published knowledge or edit a local database Bundle.
+description: Use this skill when the user wants to publish or update the central OKF v0.3 knowledge base through a controlled workspace workflow that downloads the current snapshot, previews server-side changes, requires explicit confirmation, submits through the okf knowledge CLI, and verifies through remote MCP. Do not use merely to read published knowledge or edit a local database Bundle.
 ---
 
 # Publish OKF Knowledge
@@ -56,11 +56,12 @@ downloaded workspace. Do not wrap its files in an extra bundle directory.
 
 ## 4. Enrich Locally
 
-Apply OKF v0.2 rules:
+Apply OKF v0.3 rules:
 
 - every non-reserved Markdown concept has YAML frontmatter and non-empty `type`;
 - preserve unknown frontmatter and extension fields;
-- prefer native v0.2 `generated`, `sources`, lifecycle, and relation fields;
+- use only the quoted declaration `okf_version: "0.3"` in the bundle-root `index.md`; YAML numeric values and all other versions are rejected;
+- prefer native v0.3 `generated`, `sources`, `usage_window`, `verified`, lifecycle (`status`, `stale_after`), and relation fields; never fabricate sources or verification, and do not treat legacy `timestamp` or `Citations` as v0.3 trust;
 - use safe bundle-relative Markdown paths;
 - do not invent facts, schemas, URLs, sources, or identifiers;
 - keep concept paths stable during updates;

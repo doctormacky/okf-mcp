@@ -1,7 +1,7 @@
 # okf-mcp v0.9.0 中文使用手册
 
-> 当前源码版本为 `0.9.0`，但目前还没有 `v0.9.0` Git Tag、GitHub Release 或正式 npm 包。
-> 生产部署请固定到经过验证的完整 Git Commit SHA。
+> 当前软件 / 包版本为 `0.9.0`（见 `package.json` 与 `okf --version`）；知识格式仅支持 OKF v0.3，两者严格分开。
+> 生产部署请固定到经过验证的完整 Git Commit SHA。仓库唯一 OKF v0.3 参考包为 [okf/bundles/okf-mcp/](../okf/bundles/okf-mcp/)。
 
 ## 1. 产品角色
 
@@ -9,7 +9,7 @@
 
 | 角色 | 作用 |
 | --- | --- |
-| MCP 服务器 | 向 Agent 提供知识搜索、读取、图查询和溯源 |
+| MCP 服务器 | 向 Agent 提供知识搜索、读取、图查询与溯源；宿主集成部署还可提供经授权的对象查询与服务端注册动作 |
 | OKF Publisher | 通过 Skill 和 CLI 安全更新知识库 |
 | Agent 知识源 | 让业务 Agent 通过 MCP Streamable HTTP 使用知识 |
 
@@ -35,9 +35,11 @@ OKF_ROLLOUT_TOKEN   发布者下载和提交知识
 
 ## 2. v0.9.0 主要能力
 
+- 仅 OKF v0.3；对象查询要求 Bundle 根 `index.md` 显式声明精确字符串 `okf_version: "0.3"`，未声明版本仍可基础索引、校验并进入 v0.3 准入。
 - 认证 `hosted` 模式。
 - MCP Streamable HTTP。
-- stdio 和 HTTP 使用同一套 MCP Tools 与 Resources。
+- 在相同启动参数下，stdio 与本地 Streamable HTTP 暴露相同工具集；Hosted 固定暴露 29 项基础目录，本地默认 33 项，全部可选 flag 开启时为 42 项。
+- 有界对象查询、溯源与服务端注册动作契约，业务能力由宿主注入并默认失败关闭。
 - 不可变 Generation 和原子发布。
 - `okf knowledge` 发布 CLI。
 - 内置 `okf-knowledge-publisher` Skill。
@@ -54,6 +56,7 @@ OKF_ROLLOUT_TOKEN   发布者下载和提交知识
 - Node.js 22 或更高版本
 - Git
 - 一个 OKF Bundle 目录
+- 使用数据库 Bundle 或数据库 Skill 时，`dbexplain >= v0.1.11` 必须已安装到 `PATH`
 
 ### 3.2 从源码安装
 
@@ -82,6 +85,8 @@ node bin/okf-mcp.js --version
 ```text
 0.9.0
 ```
+
+`0.9.0` 是软件 / 包版本，不是知识格式版本；当前知识格式仅支持 OKF v0.3。请以 Git 源码安装为准，不要假设 npm 包已经包含这些 OKF v0.3 工具。
 
 ### 3.3 配置 `okf` 命令
 
@@ -112,18 +117,28 @@ okf knowledge --help
 
 ## 4. 准备 OKF Bundle
 
-最简单的目录：
+最小可运行目录只包含两个文件：
 
 ```text
 /data/catalog/
 ├── index.md
-├── services/
-│   └── order-api.md
 └── workflows/
     └── cancel-order.md
 ```
 
-概念文件示例：
+Bundle 根 `index.md`：
+
+```markdown
+---
+okf_version: "0.3"
+---
+
+# Catalog
+
+- [Cancel Order](workflows/cancel-order.md)
+```
+
+概念文件 `workflows/cancel-order.md`：
 
 ```markdown
 ---
@@ -144,12 +159,17 @@ tags: [orders, cancellation]
 - `type` 不能为空。
 - 路径必须位于 Bundle 内。
 - 不要使用隐藏路径、`../` 或符号链接。
+- `okf_version` 只能声明在 Bundle 根 `index.md`，且必须使用带引号的精确字符串 `"0.3"`；未加引号的数值 `0.3` 会被拒绝。
+- 未声明版本的 Bundle 仍可做基础索引与校验，并可进入 v0.3 准入检查，但对象查询必须显式声明精确的 `okf_version: "0.3"`。
+- 已声明的 `0.1`、`0.2` 或其他非 `0.3` 标量会返回 `unsupported_okf_version`；`okf_version` 为数组、`null`、空字符串或对象时返回 `reserved_index_invalid_okf_version`。本运行时不是跨版本读取器。
 
 验证：
 
 ```bash
-okf --root /data/catalog validate
+okf --root /data/catalog --strict-links validate
 ```
+
+未声明版本的 Bundle 不要手改版本元数据：先用 [okf-v03-migration](../.agents/skills/okf-v03-migration/) 或只读 `check_v03_migration` 检查是否就绪；在本地 `--authoring` 下，`okf_propose_v03_migration` 最多创建一条仅用于审阅的根 `index.md` 提案，保留原有根元数据与正文，不转换概念元数据，且必须由人显式接受。详细契约见 [OKF v0.3 MCP 工具及契约](OKF_V03_MCP_TOOLS_ZH.md)。
 
 多个 Bundle 可以使用 `okf.project.yaml`：
 
@@ -187,7 +207,7 @@ okf --project /data/knowledge/okf.project.yaml validate
 export OKF_READ_TOKEN='请替换为高强度读Token'
 export OKF_ROLLOUT_TOKEN='请替换为高强度写Token'
 
-okf --root /data/catalog hosted \
+okf hosted --root /data/catalog \
   --host 127.0.0.1 \
   --port 8790
 ```
@@ -195,7 +215,7 @@ okf --root /data/catalog hosted \
 Project 模式：
 
 ```bash
-okf --project /data/knowledge/okf.project.yaml hosted \
+okf hosted --project /data/knowledge/okf.project.yaml \
   --host 127.0.0.1 \
   --port 8790
 ```
@@ -277,57 +297,52 @@ http://127.0.0.1:8766/mcp
 
 ## 9. MCP Tools
 
-Bundle 和概念：
+在相同启动参数下，stdio 与本地 Streamable HTTP 暴露相同工具集。Hosted 固定暴露 **29 项基础目录**；本地 stdio/HTTP 使用 `--root` 或 `--project` 时默认 **33 项**；全部可选 flag 开启时最多 **42 项**。Hosted 拒绝这些 flag，保持 29 项。
 
-```text
-list_bundles
-list_concepts
-get_concept
-search_concepts
-list_types
-list_tags
-list_relation_types
-list_edge_kinds
-```
+### 9.1 29 项基础目录（含 Hosted）
 
-图查询：
+| 类别 | 工具 |
+| --- | --- |
+| **发现** | `list_bundles`、`list_concepts`、`search_concepts`、`get_concept`、`list_types`、`list_tags`、`list_relation_types`、`list_edge_kinds`、`list_remote_bundles` |
+| **图与溯源** | `get_graph`、`get_neighbors`、`get_subgraph`、`find_paths`、`graph_summary`、`export_graph`、`get_provenance` |
+| **对象查询** | `query_objects` |
+| **注册动作** | `list_actions`、`preview_action`、`execute_action`、`get_action_status` |
+| **校验与准入** | `validate_bundle`、`validate_project`、`check_v03_migration` |
+| **资产与计算** | `read_bundle_asset`、`read_git_source`、`inspect_attested_computation`、`prepare_attested_computation`、`check_computation_receipt` |
 
-```text
-get_graph
-get_neighbors
-get_subgraph
-find_paths
-graph_summary
-export_graph
-```
+**Resources：** `okf-documents` 模板可通过 `okf://` URI 读取已索引的 Markdown 概念。
 
-溯源、资源、验证和静态计算：
+### 9.2 33/42 项本地扩展
 
-```text
-get_provenance
-read_bundle_asset
-read_git_source
-inspect_attested_computation
-prepare_attested_computation
-check_computation_receipt
-check_v02_migration
-validate_bundle
-validate_project
-list_remote_bundles
-```
+本地 `--root` 或 `--project` 启动时会自动启用 authoring store，并额外提供 `okf_validate_concept`、`okf_suggest_concept_path`、`okf_list_proposals`、`okf_get_proposal`，共 **33 项**。
 
-Hosted 不提供写入和运行时加载工具，例如：
+全部可选 flag 开启时，再增加 9 项：
 
-```text
-load_remote_bundle
-okf_propose_concept
-okf_propose_update
-okf_accept_proposal
-okf_validate_changes
-okf_apply_changes
-```
+- 5 项编写工具：`okf_propose_concept`、`okf_propose_update`、`okf_accept_proposal`、`okf_reject_proposal`、`okf_propose_v03_migration`；
+- 1 项计算提案：`okf_propose_attested_computation`；
+- 2 项 Live 批量写入：`okf_validate_changes`、`okf_apply_changes`；
+- 1 项运行时远程加载：`load_remote_bundle`。
 
-知识发布统一使用 `okf knowledge` CLI。
+合计 **42 项**。这些写入与运行时加载工具仅在本地 stdio/HTTP 且开启对应 flag 时可用；Hosted 拒绝这些 flag，并省略全部本地扩展，保持 **29 项**。
+
+### 9.3 六工具使用边界
+
+`query_objects`、数据对象/计算结果模式的 `get_provenance` 以及动作工具虽在默认目录中注册，但业务能力默认**失败关闭**。嵌入宿主通过 `createMcpServer(bundleArgs, options)` 或 `createState(bundleArgs, options)` 注入可信主体派生、策略、查询/对象仓库、溯源 provider、服务端注册的动作定义/adapter，以及持久化动作状态/审计存储。主体必须由服务端派生；默认 provider 读取 `context.http.authInfo.subject`，绝不从 MCP 参数取身份。没有注入主体的 stdio 宿主会返回 `principal_required`。仓库没有默认生产查询仓库、没有默认可执行业务 adapter，也不会退化为任意 SQL 或命令。
+
+- **`query_objects`**：要求 Bundle 根 `index.md` 显式声明精确字符串 `okf_version: "0.3"`，且只接受一个有效、非 reserved、同时包含 `x-cto-ontology` 与 `x-cto-binding` 的对象定义；策略必须批准投影字段、可筛选字段、稳定键排序、行过滤与最大行数。查询值由仓库绑定为参数。未声明版本的 Bundle 可用于基础索引与校验，但不能执行对象查询。
+- **`get_provenance`**：支持三种模式。`uri` 追踪已索引概念/来源链；`typeId` + `objectId` 追踪经授权的数据对象；`resultId` 追踪经授权的计算结果。它不拉取外部资源；数据对象与计算结果模式依赖宿主注入的溯源 provider 与策略。
+- **`list_actions`**：只返回服务端注册、策略允许且对当前主体与对象可见的动作。
+- **`preview_action`**：校验输入、权限、当前对象状态与可选 adapter 前置条件，然后记录有时限的预览，不执行动作。
+- **`execute_action`**：只接受 `{ previewId, idempotencyKey }`，绝不接受 SQL、脚本、URL 或 endpoint。MCP 标注为 `readOnlyHint: false`、`destructiveHint: true`、`idempotentHint: true`、`openWorldHint: false`；标注只是客户端提示，授权、审批、预览过期、对象版本、单次消费和幂等重试由服务与业务 adapter 共同强制。预览要求审批时，执行策略必须显式返回 `approved: true`。幂等键作用域为 `(principal, actionId, idempotencyKey)`；同一 `previewId` 与 `idempotencyKey` 重放同一 `operationId` 并返回 `replayed: true`，不会再次调用 adapter；同一预览换 key，或同一作用域内 key 用不同预览，都会返回 `idempotency_conflict`。业务 adapter 仍须在后端实施权限、事务与跨进程幂等。
+- **`get_action_status`**：仅限提交主体并经状态策略授权，返回对应 `operationId` 的状态、结果或错误摘要。
+
+`SQLiteActionStateStore`（Node `node:sqlite`）是可选、可注入的持久化存储，保存预览、操作、幂等领取与审计事件；CLI 不会自动配置它。`test/` 下的 `SQLiteQueryRepository` 与零售动作 adapter 只是契约测试夹具。
+
+### 9.4 OKF v0.3 版本准入
+
+`check_v03_migration` 只读，只接受未声明版本且已就绪的 Bundle；已声明 v0.3 时为 no-op，已声明 `0.1`、`0.2` 或其他版本会报 `unsupported_okf_version`。在本地 `--authoring` 下，`okf_propose_v03_migration` 可为未声明且就绪的 Bundle 最多创建一条仅用于审阅的根 `index.md` 提案及一个 `okf-v0.3-admission` manifest。它只添加精确的 `okf_version: "0.3"`，保留原有根元数据与完整正文，绝不接受提案，也不转换概念元数据。提案必须由人显式接受。详见 [okf-v03-migration](../.agents/skills/okf-v03-migration/) 与 [OKF v0.3 MCP 工具及契约](OKF_V03_MCP_TOOLS_ZH.md)。
+
+知识发布统一使用 `okf knowledge` CLI，不走 MCP 写入。
 
 ---
 
@@ -646,19 +661,17 @@ apply 会重新采集。只有运行指标变化时 Observation 使用最新值�
 
 ## 25. 版本和上游
 
-当前源码版本：
+当前软件 / 包版本：
 
 ```text
 0.9.0
 ```
 
-当前最高 Git Tag：
+该版本号来自 `package.json` 与 `okf --version`，不是知识格式版本。知识格式仅支持 OKF v0.3：Bundle 根 `index.md` 可用精确字符串 `okf_version: "0.3"` 显式声明；未声明版本仍可做基础索引、校验并进入 v0.3 准入，但对象查询必须显式声明。已声明的 `0.1`、`0.2` 或其他非 `0.3` 标量会返回 `unsupported_okf_version`；数组、空值、空字符串或对象会返回 `reserved_index_invalid_okf_version`。
 
-```text
-v0.8.0
-```
+外部 `dbexplain` CLI 使用独立的版本边界：数据库 Bundle 生成与探测要求 `dbexplain >= v0.1.11`。
 
-目前没有 `v0.9.0` Tag、GitHub Release 或正式 npm 包。生产部署请使用 `0.9.0 + 完整 Git Commit SHA`。
+仓库唯一 OKF v0.3 参考包为 [okf/bundles/okf-mcp/](../okf/bundles/okf-mcp/)。生产部署请使用 `0.9.0 + 完整 Git Commit SHA`。
 
 本 fork 基于：
 

@@ -1,32 +1,6 @@
 "use strict";
 
-const path = require("path");
-const {
-  itemLiteral,
-  markdownStructure,
-  nodeText,
-  sectionNodes,
-} = require("./markdown");
-
-const V02_VERSION = "0.2";
-
-const V02_ADDITIVE_FIELDS = new Set([
-  "sources",
-  "usage_window",
-  "generated",
-  "verified",
-  "status",
-  "stale_after",
-  "runtime",
-  "parameters",
-  "computation",
-  "executor",
-  "attester",
-]);
-
-function hasOwn(value, key) {
-  return Boolean(value && Object.prototype.hasOwnProperty.call(value, key));
-}
+const { V03_VERSION, classifyOkfVersion } = require("./parser");
 
 function normalizePath(value) {
   return String(value || "").replace(/\\/g, "/");
@@ -48,7 +22,7 @@ function documentsFrom(source) {
 function sourceIndex(source) {
   return source && source.index && Array.isArray(source.index.documents)
     ? source.index
-    : source || {};
+    : (source || {});
 }
 
 function documentIdentity(doc) {
@@ -90,145 +64,6 @@ function uniqueIssues(entries) {
     seen.add(key);
     return true;
   });
-}
-
-function citationSource(item) {
-  const text = String(item || "").trim();
-  const markdownLink = text.match(/^\[([^\]]+)]\(([^)\s]+)(?:\s+"[^"]*")?\)$/);
-  if (markdownLink) {
-    return {
-      resource: markdownLink[2],
-      title: markdownLink[1].trim(),
-    };
-  }
-  const url = text.match(/^(?:([^\n]+?)\s*[:;–—-]\s*)?(https?:\/\/[^\s<>]+)$/);
-  if (url) {
-    const title = String(url[1] || "").trim();
-    return Object.assign({ resource: url[2] }, title ? { title } : {});
-  }
-  const pathValue = text.match(/^`((?:\.\.?\/|\/|references\/)[^`]+)`$/)
-    || text.match(/^((?:\.\.?\/|\/|references\/)[^\s]+)$/);
-  if (pathValue) {
-    return { resource: pathValue[1] };
-  }
-  if (/^[A-Za-z][A-Za-z0-9+.-]*:[^\s]+$/.test(text)) {
-    return { resource: text };
-  }
-  return null;
-}
-
-function extractLegacyCitations(body) {
-  const structure = markdownStructure(body);
-  const headings = structure.headings.filter((heading) => (
-    heading.level === 1 && heading.text.toLowerCase() === "citations"
-  ));
-  if (!headings.length) {
-    return { found: false, sources: [], unparsed: [], sectionCount: 0 };
-  }
-  if (headings.length > 1) {
-    return { found: true, sources: [], unparsed: [], sectionCount: headings.length };
-  }
-  const heading = headings[0];
-  const blocks = sectionNodes(heading);
-  const firstNonList = blocks.findIndex((node) => node.type !== "list");
-  const flatBlocks = firstNonList === -1 ? blocks : blocks.slice(0, firstNonList);
-  const lists = new Set(flatBlocks.filter((node) => node.type === "list"));
-  const sources = [];
-  const unparsed = blocks.filter((node) => node.type !== "list").map((node) => (
-    nodeText(node).trim() || `[${node.type}]`
-  ));
-  const seen = new Set();
-  const items = structure.items.filter((item) => lists.has(item.node.parent));
-  for (const item of items) {
-    const literal = itemLiteral(structure, item);
-    const source = literal && citationSource(literal);
-    if (!source) {
-      unparsed.push(literal || structure.lines.slice(item.startLine - 1, item.endLine).join(" ").trim());
-      continue;
-    }
-    if (!seen.has(source.resource)) {
-      seen.add(source.resource);
-      sources.push(source);
-    }
-  }
-  return { found: true, sources, unparsed, sectionCount: 1 };
-}
-
-function normalizedTimestamp(value) {
-  if (value instanceof Date && Number.isFinite(value.getTime())) {
-    return value.toISOString();
-  }
-  const text = String(value || "").trim();
-  const match = text.match(/^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::(\d{2})(?:\.\d{1,9})?)?(Z|[+-](\d{2}):(\d{2}))$/);
-  if (!match) {
-    return null;
-  }
-  const year = Number(match[1]);
-  const month = Number(match[2]);
-  const day = Number(match[3]);
-  const hour = Number(match[4]);
-  const minute = Number(match[5]);
-  const second = match[6] === undefined ? 0 : Number(match[6]);
-  const offsetHour = match[8] === undefined ? 0 : Number(match[8]);
-  const offsetMinute = match[9] === undefined ? 0 : Number(match[9]);
-  const leapYear = year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0);
-  const monthDays = [31, leapYear ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
-  if (month < 1 || month > 12 || day < 1 || day > monthDays[month - 1]
-    || hour > 23 || minute > 59 || second > 59 || offsetHour > 23 || offsetMinute > 59) {
-    return null;
-  }
-  return Number.isFinite(Date.parse(text)) ? text : null;
-}
-
-function unsafeLocalResource(documentPath, resource) {
-  const raw = String(resource || "").trim().replace(/\\/g, "/").split("#")[0];
-  if (!raw || raw.startsWith("//") || /^[A-Za-z][A-Za-z0-9+.-]*:/.test(raw)) {
-    return false;
-  }
-  const relative = raw.startsWith("/")
-    ? path.posix.normalize(raw.slice(1))
-    : path.posix.normalize(path.posix.join(path.posix.dirname(normalizePath(documentPath)), raw));
-  return !relative || relative === "." || relative === ".." || relative.startsWith("../") || path.posix.isAbsolute(relative);
-}
-
-function validActor(value) {
-  const actor = String(value || "").trim();
-  return /^(?:human:[^\s]+|process:[^\s]+|[^\s/:]+\/[^\s/]+)$/.test(actor);
-}
-
-function actorMappingFor(doc, options) {
-  const mappings = (options && options.actorMappings) || {};
-  const keys = [doc && doc.uri, doc && doc.pathUri, doc && doc.path, "$default"]
-    .filter(Boolean);
-  for (const key of keys) {
-    if (!hasOwn(mappings, key)) {
-      continue;
-    }
-    const mapping = mappings[key];
-    if (!mapping || typeof mapping !== "object" || Array.isArray(mapping)) {
-      return { key, by: "", confirmed: false, valid: false };
-    }
-    const by = String(mapping.by || "").trim();
-    const confirmed = mapping.confirmed === true;
-    return { key, by, confirmed, valid: confirmed && validActor(by) };
-  }
-  return null;
-}
-
-function generatedPathSet(options) {
-  const configured = options && (options.generatedPaths || options.generatedFiles);
-  if (configured instanceof Set) {
-    return new Set(Array.from(configured, normalizePath));
-  }
-  return new Set(Array.isArray(configured) ? configured.map(normalizePath) : []);
-}
-
-function isGeneratedFile(doc, options) {
-  const frontmatter = (doc && doc.frontmatter) || {};
-  return generatedPathSet(options).has(normalizePath(doc && doc.path))
-    || Boolean(doc && (doc.generatedFile === true || doc.isGenerated === true))
-    || frontmatter.generated_file === true
-    || frontmatter.generatedFile === true;
 }
 
 function discoverCollisions(documents, options) {
@@ -350,12 +185,12 @@ function resolveBundle(documents, options) {
     return requested;
   }
   if (bundleIds.length > 1) {
-    throw new TypeError("checkV02Migration requires options.bundle when documents contain multiple bundles.");
+    throw new TypeError("checkV03Migration requires options.bundle when documents contain multiple bundles.");
   }
   return bundleIds[0] || "bundle";
 }
 
-function checkV02Migration(source, options) {
+function checkV03Migration(source, options) {
   const config = options || {};
   const allDocuments = documentsFrom(source);
   const bundle = resolveBundle(allDocuments, config);
@@ -363,316 +198,175 @@ function checkV02Migration(source, options) {
   const index = sourceIndex(source);
   const rootIndex = documents.find((doc) => normalizePath(doc.path) === "index.md") || null;
   const rootFrontmatter = (rootIndex && rootIndex.frontmatter) || {};
-  const declaredVersion = hasOwn(rootFrontmatter, "okf_version")
-    ? String(rootFrontmatter.okf_version).trim()
+  const version = classifyOkfVersion(rootFrontmatter);
+  const declaredVersion = version.declared
+    ? String(version.value === null || version.value === undefined ? "" : version.value)
     : null;
-  const timestampCandidates = [];
-  const citationCandidates = [];
-  const actorMappingNeeds = [];
-  const generatedFileSkips = [];
-  const nativeFieldWins = [];
   const blockers = [];
-  let legacyMarkers = 0;
-  let pendingLegacyMarkers = 0;
-  let nativeMarkers = 0;
+
+  if (version.declared && !version.supported) {
+    blockers.push(issue(
+      "unsupported_okf_version",
+      `Declared okf_version ${declaredVersion || "<empty>"} is unsupported. Only the quoted string okf_version: "0.3" is accepted; an undeclared bundle is eligible for a review-only admission proposal, and no cross-version compatibility is provided.`,
+      {
+        bundle,
+        path: rootIndex && rootIndex.path ? normalizePath(rootIndex.path) : "index.md",
+        declaredVersion,
+        targetVersion: V03_VERSION,
+      },
+    ));
+  }
 
   documents.filter((doc) => !doc.reserved).forEach((doc) => {
-    const fm = doc.frontmatter || {};
-    const citations = extractLegacyCitations(doc.body);
-    const generatedFile = isGeneratedFile(doc, config);
     const summary = documentSummary(doc);
-    const hasTimestamp = hasOwn(fm, "timestamp");
-    const hasGenerated = hasOwn(fm, "generated");
-    const hasSources = hasOwn(fm, "sources");
-    const hasNativeFields = Object.keys(fm).some((key) => V02_ADDITIVE_FIELDS.has(key))
-      || String(fm.type || "").toLowerCase() === "attested computation";
-
-    if (hasTimestamp) {
-      legacyMarkers += 1;
-    }
-    if (citations.found) {
-      legacyMarkers += 1;
-    }
-    if (hasNativeFields) {
-      nativeMarkers += 1;
-    }
-
-    if (hasTimestamp && hasGenerated) {
-      nativeFieldWins.push(Object.assign({ nativeField: "generated", legacyField: "timestamp" }, summary));
-    } else if (hasTimestamp) {
-      pendingLegacyMarkers += 1;
-      const timestamp = normalizedTimestamp(fm.timestamp);
-      const mapping = actorMappingFor(doc, config);
-      const candidate = Object.assign({
-        timestamp: timestamp || String(fm.timestamp || ""),
-        actorMapping: mapping,
-        ready: Boolean(timestamp && mapping && mapping.valid && !generatedFile),
-        skipped: generatedFile,
-      }, summary);
-      timestampCandidates.push(candidate);
-      if (!timestamp) {
-        blockers.push(issue("invalid_legacy_timestamp", "Legacy timestamp is not an ISO 8601 datetime.", Object.assign({ bundle }, summary)));
-      }
-      if (!mapping || !mapping.valid) {
-        const need = Object.assign({
-          field: "generated.by",
-          reason: mapping ? "mapping_not_confirmed_or_invalid" : "mapping_missing",
-        }, summary);
-        actorMappingNeeds.push(need);
-        blockers.push(issue(
-          "truthful_actor_mapping_required",
-          "A confirmed, convention-valid actor mapping is required before migrating timestamp to generated.at.",
-          Object.assign({ bundle }, need),
-        ));
-      }
-    }
-
-    if (citations.found && hasSources) {
-      nativeFieldWins.push(Object.assign({ nativeField: "sources", legacyField: "# Citations" }, summary));
-    } else if (citations.found) {
-      pendingLegacyMarkers += 1;
-      const candidate = Object.assign({
-        sources: citations.sources,
-        unparsed: citations.unparsed,
-        sectionCount: citations.sectionCount,
-        unsafeResources: citations.sources.filter((source) => unsafeLocalResource(doc.path, source.resource)).map((source) => source.resource),
-        ready: citations.sources.length > 0
-          && citations.unparsed.length === 0
-          && citations.sectionCount === 1
-          && !citations.sources.some((source) => unsafeLocalResource(doc.path, source.resource))
-          && !generatedFile,
-        skipped: generatedFile,
-      }, summary);
-      citationCandidates.push(candidate);
-      if (citations.sectionCount > 1) {
-        blockers.push(issue(
-          "multiple_legacy_citation_sections",
-          "Multiple legacy # Citations sections are ambiguous and require manual consolidation.",
-          Object.assign({ bundle, sectionCount: citations.sectionCount }, summary),
-        ));
-      }
-      if (!citations.sources.length) {
-        blockers.push(issue("empty_legacy_citations", "Legacy # Citations has no safely convertible entries.", Object.assign({ bundle }, summary)));
-      }
-      if (citations.unparsed.length) {
-        blockers.push(issue(
-          "unparseable_legacy_citation",
-          "One or more legacy citation entries cannot be converted without interpretation.",
-          Object.assign({ bundle, entries: citations.unparsed }, summary),
-        ));
-      }
-      if (candidate.unsafeResources.length) {
-        blockers.push(issue(
-          "unsafe_legacy_citation_resource",
-          "A legacy citation resource resolves outside the bundle and cannot be migrated.",
-          Object.assign({ bundle, resources: candidate.unsafeResources }, summary),
-        ));
-      }
-    }
-
-    if (generatedFile && (
-      (hasTimestamp && !hasGenerated)
-      || (citations.found && !hasSources)
-    )) {
-      const skip = Object.assign({ reason: "generated_file_requires_generator_change" }, summary);
-      generatedFileSkips.push(skip);
+    (doc.conformanceDiagnostics || []).filter((entry) => entry.severity === "error").forEach((entry) => {
       blockers.push(issue(
-        "generated_file_requires_generator_change",
-        "Generated concepts must be migrated in their generator, not through a concept update proposal.",
+        entry.code || "conformance_error",
+        entry.message || "Conformance error blocks OKF v0.3 admission.",
         Object.assign({ bundle }, summary),
       ));
-    }
-
-    if (doc.valid === false) {
-      blockers.push(issue("invalid_concept", "Invalid concepts block a truthful v0.2 version declaration.", Object.assign({ bundle }, summary)));
-    }
-    (doc.conformanceDiagnostics || []).filter((entry) => entry.severity === "error").forEach((entry) => {
-      blockers.push(issue(entry.code || "conformance_error", entry.message || "Conformance error.", Object.assign({ bundle }, summary)));
     });
-    (doc.v02Diagnostics || []).forEach((entry) => {
-      blockers.push(issue(entry.code || "invalid_v02_metadata", entry.message || "Invalid OKF v0.2 metadata.", Object.assign({ bundle }, summary)));
+    (doc.v03Diagnostics || []).filter((entry) => entry.severity === "error").forEach((entry) => {
+      blockers.push(issue(
+        entry.code || "invalid_v03_metadata",
+        entry.message || "Invalid OKF v0.3 metadata blocks admission.",
+        Object.assign({ bundle }, summary),
+      ));
     });
   });
 
   documents.filter((doc) => doc.reserved).forEach((doc) => {
-    (doc.conformanceDiagnostics || []).filter((entry) => entry.severity === "error").forEach((entry) => {
-      blockers.push(issue(entry.code || "conformance_error", entry.message || "Reserved resource conformance error.", {
-        bundle,
-        path: normalizePath(doc.path),
-        uri: documentIdentity(doc),
-      }));
+    (doc.conformanceDiagnostics || []).filter((entry) => (
+      entry.severity === "error" && entry.code !== "unsupported_okf_version"
+    )).forEach((entry) => {
+      blockers.push(issue(
+        entry.code || "conformance_error",
+        entry.message || "Reserved resource conformance error blocks OKF v0.3 admission.",
+        {
+          bundle,
+          path: normalizePath(doc.path),
+          uri: documentIdentity(doc),
+        },
+      ));
     });
   });
 
-  if (declaredVersion && declaredVersion !== "0.1" && declaredVersion !== V02_VERSION) {
-    blockers.push(issue("unsupported_declared_version", `Unsupported declared OKF version: ${declaredVersion}`, {
-      bundle,
-      path: rootIndex && rootIndex.path,
-    }));
-  }
-
   const indexErrors = Array.isArray(index.errors) ? index.errors : [];
-  indexErrors.filter((entry) => !entry.bundle || String(entry.bundle) === bundle).forEach((entry) => {
-    blockers.push(issue(entry.code || "index_error", entry.message || "Index error blocks migration.", Object.assign({ bundle }, entry)));
+  indexErrors.filter((entry) => (
+    entry.code !== "unsupported_okf_version"
+    && (!entry.bundle || String(entry.bundle) === bundle)
+  )).forEach((entry) => {
+    blockers.push(issue(
+      entry.code || "index_error",
+      entry.message || "Index error blocks OKF v0.3 admission.",
+      Object.assign({ bundle }, entry),
+    ));
   });
   (Array.isArray(index.diagnostics) ? index.diagnostics : []).filter((entry) => (
     (!entry.bundle || String(entry.bundle) === bundle)
+    && entry.code !== "unsupported_okf_version"
     && (entry.invalidatesProject || entry.severity === "error")
   )).forEach((entry) => {
-    blockers.push(issue(entry.code || "project_validation_error", entry.message || "Project validation error blocks migration.", Object.assign({ bundle }, entry)));
+    blockers.push(issue(
+      entry.code || "project_validation_error",
+      entry.message || "Project validation error blocks OKF v0.3 admission.",
+      Object.assign({ bundle }, entry),
+    ));
   });
   (Array.isArray(index.warnings) ? index.warnings : []).filter((entry) => (
     (!entry.bundle || String(entry.bundle) === bundle)
     && String(entry.code || "").startsWith("asset_")
   )).forEach((entry) => {
-    blockers.push(issue(entry.code, entry.message || "Referenced asset error blocks migration.", Object.assign({ bundle }, entry)));
+    blockers.push(issue(
+      entry.code,
+      entry.message || "Referenced asset error blocks OKF v0.3 admission.",
+      Object.assign({ bundle }, entry),
+    ));
   });
   (Array.isArray(config.blockers) ? config.blockers : []).forEach((entry) => {
     blockers.push(typeof entry === "string"
       ? issue("provided_blocker", entry, { bundle })
-      : issue(entry.code || "provided_blocker", entry.message || "Provided migration blocker.", Object.assign({ bundle }, entry)));
+      : issue(
+        entry.code || "provided_blocker",
+        entry.message || "Provided admission blocker.",
+        Object.assign({ bundle }, entry),
+      ));
   });
 
   const collisions = discoverCollisions(documents, config);
   collisions.forEach((collision) => {
     blockers.push(issue(
       `${collision.kind}_collision`,
-      `Migration is blocked by ${collision.kind.replace(/_/g, "/")} collision: ${collision.value || "<unknown>"}`,
+      `OKF v0.3 admission is blocked by ${collision.kind.replace(/_/g, "/")} collision: ${collision.value || "<unknown>"}`,
       { bundle, value: collision.value, documents: collision.documents, origin: collision.origin },
     ));
   });
 
-  const rootPresent = Boolean(rootIndex);
-  if (!rootPresent) {
+  const rootIndexPresent = Boolean(rootIndex);
+  if (!rootIndexPresent) {
     blockers.push(issue(
       "missing_root_index",
-      "A bundle-root index.md is required before declaring OKF v0.2.",
+      "A bundle-root index.md is required before declaring OKF v0.3.",
       { bundle, path: "index.md" },
     ));
   }
 
-  let contentClassification;
-  const declaredV01 = declaredVersion === "0.1";
-  const declaredV02 = declaredVersion === V02_VERSION;
-  if ((pendingLegacyMarkers > 0 && nativeMarkers > 0)
-    || (declaredV01 && nativeMarkers > 0)
-    || (declaredV02 && pendingLegacyMarkers > 0)) {
-    contentClassification = "mixed";
-  } else if (pendingLegacyMarkers > 0 || declaredV01) {
-    contentClassification = "v0.1";
-  } else if (nativeMarkers > 0 || declaredV02) {
-    contentClassification = "v0.2";
+  const uniqueBlockers = uniqueIssues(blockers);
+  const supportedVersion = !version.declared || version.supported;
+  let classification;
+  if (uniqueBlockers.length) {
+    classification = "blocked";
+  } else if (version.supported) {
+    classification = "v0.3";
   } else {
-    contentClassification = "undeclared";
+    classification = "undeclared";
   }
 
-  const uniqueBlockers = uniqueIssues(blockers);
-  const classification = uniqueBlockers.length ? "blocked" : contentClassification;
-  const conceptCandidates = timestampCandidates.length + citationCandidates.length;
-  const readyConceptCandidates = timestampCandidates.filter((entry) => entry.ready).length
-    + citationCandidates.filter((entry) => entry.ready).length;
   return {
     bundle,
-    targetVersion: V02_VERSION,
+    targetVersion: V03_VERSION,
     declaredVersion,
     classification,
-    contentClassification,
-    legacyMarkers,
-    pendingLegacyMarkers,
-    nativeMarkers,
-    candidates: {
-      timestamps: timestampCandidates,
-      citations: citationCandidates,
-    },
-    nativeFieldWins,
-    actorMappingNeeds,
+    supportedVersion,
+    rootIndexPresent,
     collisions,
-    generatedFileSkips,
     referencedAssets: collectReferencedAssets(documents),
     blockers: uniqueBlockers,
     readiness: {
-      stageA: uniqueBlockers.length === 0 && conceptCandidates === readyConceptCandidates,
-      conceptProposals: conceptCandidates === readyConceptCandidates,
-      versionDeclaration: uniqueBlockers.length === 0 && conceptCandidates === readyConceptCandidates && rootPresent,
-      rootIndexPresent: rootPresent,
+      alreadyDeclared: version.supported && uniqueBlockers.length === 0,
+      rootIndexPresent,
+      versionDeclaration: !version.declared && rootIndexPresent && uniqueBlockers.length === 0,
     },
     readOnly: true,
     writesPerformed: false,
   };
 }
 
-function buildV02MigrationPlan(source, options) {
-  const report = checkV02Migration(source, options);
-  const proposals = new Map();
-
-  function proposalFor(candidate) {
-    if (!proposals.has(candidate.uri)) {
-      proposals.set(candidate.uri, {
-        kind: "concept_update",
-        phase: "stage-a",
-        target: { bundle: report.bundle, uri: candidate.uri, path: candidate.path },
-        tool: "okf_propose_update",
-        arguments: {
-          uri: candidate.uri,
-          frontmatter: {},
-          message: "Prepare a review-only OKF v0.2 Stage-A metadata migration.",
-        },
-        retainedLegacyFields: [],
-        requiresExplicitApproval: true,
-      });
-    }
-    return proposals.get(candidate.uri);
-  }
-
-  report.candidates.timestamps.filter((candidate) => candidate.ready).forEach((candidate) => {
-    const proposal = proposalFor(candidate);
-    proposal.arguments.frontmatter.generated = {
-      by: candidate.actorMapping.by,
-      at: candidate.timestamp,
-    };
-    proposal.retainedLegacyFields.push("timestamp");
-  });
-
-  report.candidates.citations.filter((candidate) => candidate.ready).forEach((candidate) => {
-    const proposal = proposalFor(candidate);
-    proposal.arguments.frontmatter.sources = candidate.sources.map((sourceEntry) => Object.assign({}, sourceEntry));
-    proposal.retainedLegacyFields.push("# Citations");
-  });
-
-  const conceptProposals = Array.from(proposals.values()).sort((left, right) => (
-    left.target.path.localeCompare(right.target.path)
-  ));
-  conceptProposals.forEach((proposal, index) => {
-    proposal.sequence = index + 1;
-    proposal.retainedLegacyFields = Array.from(new Set(proposal.retainedLegacyFields));
-  });
-
+function buildV03MigrationPlan(source, options) {
+  const report = checkV03Migration(source, options);
   let versionDeclaration = null;
-  if (report.readiness.versionDeclaration && report.declaredVersion !== V02_VERSION) {
+  if (report.readiness.versionDeclaration) {
     versionDeclaration = {
       kind: "bundle_version_declaration",
-      phase: "after-stage-a-validation",
-      sequence: conceptProposals.length + 1,
+      sequence: 1,
       operation: "propose_reserved_index_update",
       target: { bundle: report.bundle, path: "index.md" },
-      frontmatter: { okf_version: V02_VERSION },
-      prerequisites: [
-        "all Stage-A concept proposals are explicitly approved and accepted",
-        "the complete bundle passes validation after those acceptances",
-      ],
+      frontmatter: { okf_version: V03_VERSION },
+      prerequisites: [],
       requiresExplicitApproval: true,
     };
   }
-
+  const steps = versionDeclaration ? [versionDeclaration] : [];
   return {
-    stage: "A",
-    targetVersion: V02_VERSION,
+    targetVersion: V03_VERSION,
     classification: report.classification,
-    ready: report.readiness.stageA,
+    supportedVersion: report.supportedVersion,
+    noChange: report.readiness.alreadyDeclared,
+    ready: Boolean(versionDeclaration),
     report,
-    conceptProposals,
     versionDeclaration,
-    steps: versionDeclaration ? conceptProposals.concat(versionDeclaration) : conceptProposals.slice(),
+    steps,
+    proposals: steps.slice(),
     writesPerformed: false,
     proposalsCreated: false,
     proposalsAccepted: false,
@@ -680,8 +374,7 @@ function buildV02MigrationPlan(source, options) {
 }
 
 module.exports = {
-  V02_VERSION,
-  buildV02MigrationPlan,
-  checkV02Migration,
-  extractLegacyCitations,
+  V03_VERSION,
+  buildV03MigrationPlan,
+  checkV03Migration,
 };

@@ -126,7 +126,8 @@ async function runHostedServer(options) {
     allowCustomRelationTypes: store.allowCustomRelationTypes,
     repositoryMappings: config.repositoryMappings,
     // Central hosted profile: no authoring service, no live writes, no
-    // runtime remote load. Only read-only tools are registered.
+    // runtime remote load. Built-in hosted mode also lists action tools,
+    // but no business adapter is attached, so they cannot execute.
   });
 
   const rollout = new SnapshotRolloutService(store, {

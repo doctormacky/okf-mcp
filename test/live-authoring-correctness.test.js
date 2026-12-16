@@ -31,7 +31,7 @@ function concept(title, extra) {
 
 function makeRoot(extra) {
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "okf-live-correctness-")));
-  write(root, "index.md", "---\nokf_version: \"0.2\"\n---\n\n# Test\n\n- [Alpha](alpha.md)\n");
+  write(root, "index.md", "---\nokf_version: \"0.3\"\n---\n\n# Test\n\n- [Alpha](alpha.md)\n");
   write(root, "alpha.md", concept("Alpha", extra));
   return root;
 }

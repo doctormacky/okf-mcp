@@ -2,7 +2,7 @@
 
 module.exports = {
   ...require("./parser"),
-  ...require("./v02"),
+  ...require("./signals"),
   ...require("./assets"),
   ...require("./indexer"),
   ...require("./search"),
@@ -11,6 +11,8 @@ module.exports = {
   ...require("./plugins"),
   ...require("./remote"),
   ...require("./computation"),
+  ...require("./query-actions"),
+  ...require("./sqlite-action-state-store"),
   ...require("./git-source"),
   ...require("./migration"),
   ...require("./authoring"),

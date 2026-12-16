@@ -33,9 +33,9 @@ const {
   prepareAttestedComputation,
   readBundleAsset,
 } = require("./computation");
-const { buildV02MigrationPlan, checkV02Migration } = require("./migration");
+const { buildV03MigrationPlan, checkV03Migration } = require("./migration");
 const { describeConceptGitSources, readConceptGitSource } = require("./git-source");
-const { validActor } = require("./v02");
+const { validActor } = require("./signals");
 const {
   checkDbExplain,
   draftDbExplainOverlay,
@@ -146,7 +146,6 @@ function parseArgs(argv) {
   let overlayDraftUseCoreTables = false;
   let overlayDraftTables = "";
   let overlayDraftLimit = 0;
-  const generatedPaths = [];
   const search = {
     types: [],
     tagsAny: [],
@@ -371,14 +370,6 @@ function parseArgs(argv) {
     }
     if (arg === "--include-external") {
       includeExternal = true;
-      continue;
-    }
-    if (arg === "--generated-path") {
-      if (!argv[index + 1] || String(argv[index + 1]).startsWith("-")) {
-        throw usageError(`${arg} requires a value.`);
-      }
-      generatedPaths.push(argv[index + 1]);
-      index += 1;
       continue;
     }
     if (arg === "--parameters-file" || arg === "--receipt-file") {
@@ -700,7 +691,6 @@ function parseArgs(argv) {
     overlayDraftUseCoreTables,
     overlayDraftTables,
     overlayDraftLimit,
-    generatedPaths,
     host,
     port,
     writeToken,
@@ -740,8 +730,8 @@ function usage() {
     "  computation check-receipt <uri> --receipt-file <path|->",
     "  asset <okf-asset-uri>       Read one indexed referenced asset.",
     "  source <concept> <source-id> Read one pinned Git source from a mapped repository.",
-    "  migrate check [bundle]      Check staged v0.2 migration readiness.",
-    "  migrate preview [bundle] [actor-mappings-json]",
+    "  migrate check [bundle]      Check readiness for an undeclared OKF v0.3 bundle.",
+    "  migrate preview [bundle]    Preview only the review-only v0.3 version declaration.",
     "  generate                    Run configured generator plugins.",
     "  serve                       Start the HTTP OKF API server.",
     "  hosted                      Start authenticated rollout REST and MCP HTTP on one server.",
@@ -767,7 +757,6 @@ function usage() {
     "  --strict-links              Treat broken internal Markdown links as project-invalid.",
     "  --include-assets            Include referenced asset nodes where supported.",
     "  --include-external          Include external provenance or graph leaves.",
-    "  --generated-path <path>     Mark a generated migration target; repeat as needed.",
     "  --parameters-file <path|->  Read computation parameters from a file or stdin.",
     "  --receipt-file <path|->     Read a computation receipt from a file or stdin.",
     "  --max-content-bytes <n>     Bound asset reads to 1..1048576 bytes (default 65536).",
@@ -1183,6 +1172,12 @@ async function runKnowledgeCommand(args, runtime) {
 function requireValidConcept(index, locator) {
   const doc = resolveConcept(index, locator);
   if (!doc) {
+    const direct = (index.documents || []).find((entry) => (
+      entry.uri === locator || entry.pathUri === locator
+    ));
+    if (direct && (!direct.valid || direct.reserved || direct.kind !== "concept")) {
+      throw new Error(`Locator is not a valid OKF concept: ${locator}`);
+    }
     throw new Error(`Unknown OKF concept URI or ID: ${locator || "<missing>"}`);
   }
   if (!doc.valid || doc.reserved) {
@@ -1488,28 +1483,19 @@ async function main(argv, runtime) {
     if (!["check", "preview"].includes(operation)) {
       throw usageError("migrate requires check or preview.");
     }
-    let bundleArgument = args.positional[2] || "";
-    let actorMappingsArgument = args.positional[3] || "";
-    if (operation === "preview"
-      && index.bundles.length === 1
-      && !actorMappingsArgument
-      && bundleArgument.trim().startsWith("{")) {
-      actorMappingsArgument = bundleArgument;
-      bundleArgument = "";
+    if (args.positional.length > 3) {
+      throw usageError("migrate accepts only an optional bundle id and no extra arguments.");
     }
-    const bundle = bundleArgument || (index.bundles.length === 1 ? index.bundles[0].id : "");
+    const bundle = args.positional[2] || (index.bundles.length === 1 ? index.bundles[0].id : "");
     if (!bundle) {
       throw usageError("migrate requires a bundle id when multiple bundles are loaded.");
     }
     if (!index.bundles.some((entry) => entry.id === bundle)) {
       throw usageError(`Unknown bundle id: ${bundle}`);
     }
-    const actorMappings = actorMappingsArgument
-      ? parseJsonObject(actorMappingsArgument, "actor mappings")
-      : {};
     const result = operation === "check"
-      ? checkV02Migration(index, { bundle, actorMappings, generatedPaths: args.generatedPaths })
-      : buildV02MigrationPlan(index, { bundle, actorMappings, generatedPaths: args.generatedPaths });
+      ? checkV03Migration(index, { bundle })
+      : buildV03MigrationPlan(index, { bundle });
     printJson(result);
     const report = operation === "check" ? result : result.report;
     process.exitCode = report.blockers.length ? 1 : 0;

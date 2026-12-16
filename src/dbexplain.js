@@ -2362,7 +2362,7 @@ function setOneLevelConceptIndexes(files, root, entries, labels) {
 function rootIndexMarkdown(options) {
   const lines = [
     "---",
-    'okf_version: "0.2"',
+    'okf_version: "0.3"',
     "---",
     "",
     "# Database Schema Bundle",

@@ -27,11 +27,11 @@ The indexer normally loads one OKF root, validates UTF-8, parses YAML with the s
 
 Portable identities are extensionless path-derived Concept IDs. `.md`, custom-id, and workspace-scoped `okf://` locators resolve through compatibility maps; ambiguous bare IDs require a scoped locator.
 
-Markdown links and extension relations remain `markdown_link` and `relation` edges. Standard v0.2 fields add `resource`, `source`, `computation`, `executor`, and `attester` edges. Safe bundle-local artifacts are registered only when explicitly referenced, with byte limits, symlink rejection, MIME classification, and SHA256; content is never executed.
+Markdown links and extension relations remain `markdown_link` and `relation` edges. Standard v0.3 fields add `resource`, `source`, `computation`, `executor`, and `attester` edges. Safe bundle-local artifacts are registered only when explicitly referenced, with byte limits, symlink rejection, MIME classification, and SHA256; content is never executed.
 
 Markdown targets resolve to an exact document first. When no exact document exists, a directory link resolves to that directory's reserved `index.md`. This rule is shared by local indexing, remote indexing, and authoring candidate validation, so the resulting edge uses the nested index document's canonical URI.
 
-Validation is layered. OKF conformance checks UTF-8, parseable mapping frontmatter, a non-empty string `type`, and reserved structures. Optional v0.2 family problems are advisories. Project validity covers path and identity integrity, relation vocabulary, and internal targets; broken Markdown links invalidate only under `strictLinks`.
+Validation is layered. OKF conformance checks UTF-8, parseable mapping frontmatter, a non-empty string `type`, and reserved structures. Optional v0.3 family problems are advisories. Project validity covers path and identity integrity, relation vocabulary, and internal targets; broken Markdown links invalidate only under `strictLinks`.
 
 Remote loading is two-pass: selected Markdown is parsed first, then only referenced local assets are fetched. Revision and blob metadata, digests, counts, and unresolved references remain attached to the read-only bundle.
 

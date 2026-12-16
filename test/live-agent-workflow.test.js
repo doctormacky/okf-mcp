@@ -38,7 +38,7 @@ function makeGitRoot(t) {
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   write(root, "index.md", [
     "---",
-    "okf_version: \"0.2\"",
+    "okf_version: \"0.3\"",
     "---",
     "",
     "# Live agent fixture",

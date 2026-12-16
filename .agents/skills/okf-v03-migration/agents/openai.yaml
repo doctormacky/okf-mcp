@@ -1,0 +1,4 @@
+interface:
+  display_name: "OKF v0.3 Migration"
+  short_description: "Check and propose OKF v0.3 root version declarations"
+  default_prompt: "Use $okf-v03-migration to check this bundle's OKF v0.3 migration readiness and, if eligible, propose the single root index version declaration for human review."

@@ -2,17 +2,17 @@
 id: okf://okf-mcp/specs/attested-computation
 type: OKF Data Contract
 title: Attested Computation Support
-description: Static OKF v0.2 computation contract interpretation and non-execution boundary.
+description: Static OKF v0.3 computation contract interpretation and non-execution boundary.
 tags: [okf, computation, attestation, safety]
 relations:
   - type: depends_on
     target: okf://okf-mcp/specs/concept-format
   - type: configured_by
-    target: repo://src/v02.js
+    target: repo://src/signals.js
   - type: configured_by
     target: repo://src/computation.js
   - type: checked_by
-    target: repo://test/v02-integration.test.js
+    target: repo://test/v03-integration.test.js
 ---
 
 # Attested Computation Support

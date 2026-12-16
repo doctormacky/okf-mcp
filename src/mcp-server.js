@@ -41,7 +41,8 @@ const {
   prepareAttestedComputation,
   readBundleAsset,
 } = require("./computation");
-const { checkV02Migration } = require("./migration");
+const { checkV03Migration } = require("./migration");
+const { createQueryActionService } = require("./query-actions");
 const { describeConceptGitSources, readConceptGitSource } = require("./git-source");
 const packageMetadata = require("../package.json");
 
@@ -78,6 +79,7 @@ const DESTRUCTIVE_WRITE = {
   idempotentHint: false,
   openWorldHint: false,
 };
+const ACTION_EXECUTION = Object.assign({}, DESTRUCTIVE_WRITE, { idempotentHint: true });
 const REMOTE_LOAD = {
   readOnlyHint: false,
   destructiveHint: false,
@@ -319,6 +321,55 @@ const LIVE_APPLY_OUTPUT = {
   }, LIVE_CHANGE_OUTPUT_PROPERTIES),
 };
 
+const QUERY_FILTER_OPERATORS = [
+  "eq",
+  "ne",
+  "contains",
+  "in",
+  "gt",
+  "gte",
+  "lt",
+  "lte",
+  "isNull",
+  "isNotNull",
+];
+
+const QUERY_FILTER_PARAMETER = {
+  type: "object",
+  description: "One structured filter. Values are bound as query parameters and never interpolated into SQL.",
+  additionalProperties: false,
+  properties: {
+    field: nonEmptyStringParameter("Declared and bound object property name."),
+    operator: stringParameter("Comparison operator.", {
+      enum: QUERY_FILTER_OPERATORS,
+      default: "eq",
+    }),
+    value: {
+      description: "Literal filter value. Arrays are only valid with the in operator; null requires isNull or isNotNull.",
+      anyOf: [
+        { type: "string" },
+        { type: "number" },
+        { type: "boolean" },
+        { type: "null" },
+        {
+          type: "array",
+          minItems: 1,
+          maxItems: 100,
+          items: {
+            anyOf: [
+              { type: "string" },
+              { type: "number" },
+              { type: "boolean" },
+              { type: "null" },
+            ],
+          },
+        },
+      ],
+    },
+  },
+  required: ["field", "operator"],
+};
+
 function defineTool(description, annotations, properties, required, schemaExtras, outputSchema) {
   return {
     description,
@@ -415,16 +466,81 @@ const TOOL_DEFINITIONS = {
     "Count standard semantic and extension edge kinds in the current graph.",
     READ_ONLY,
   ),
+  query_objects: defineTool(
+    "Query declared OKF object types through a trusted bundle binding and an injected query repository with policy, field, row, limit, and cursor enforcement.",
+    READ_ONLY,
+    {
+      typeId: nonEmptyStringParameter("OKF object type identifier declared in x-cto-ontology.id."),
+      fields: stringArrayParameter("Optional declared property names to return; omitted fields are selected by policy.", {
+        minItems: 1,
+        maxItems: 50,
+        nonEmptyItems: true,
+      }),
+      filters: {
+        type: "array",
+        description: "Optional structured filters against declared and policy-authorized properties.",
+        maxItems: 20,
+        items: QUERY_FILTER_PARAMETER,
+      },
+      limit: integerParameter("Maximum rows to return for this page.", 1, 200, 50),
+      cursor: nonEmptyStringParameter("Opaque server-signed pagination cursor returned by a previous query_objects call."),
+    },
+    ["typeId"],
+  ),
   get_provenance: defineTool(
-    "Trace normalized source provenance through internal concepts without fetching external resources.",
+    "Trace OKF concept provenance or authorized data-object/computation-result lineage. Never fetches external resources.",
     READ_ONLY,
     {
       uri: nonEmptyStringParameter("Canonical or compatibility OKF URI of the root concept."),
+      typeId: nonEmptyStringParameter("Declared object type ID for data-object provenance."),
+      objectId: nonEmptyStringParameter("Instance ID for data-object provenance."),
+      resultId: nonEmptyStringParameter("Server-issued computation result ID for result provenance."),
       maxDepth: integerParameter("Maximum internal source depth.", 0, 10, 3),
       maxNodes: integerParameter("Maximum provenance nodes.", 1, 1000, 100),
       includeExternal: booleanParameter("Include URL and opaque provenance leaves without fetching them."),
     },
-    ["uri"],
+    [],
+    {
+      anyOf: [
+        { required: ["uri"] },
+        { required: ["typeId", "objectId"] },
+        { required: ["resultId"] },
+      ],
+    },
+  ),
+  list_actions: defineTool(
+    "List server-registered actions allowed for one object and the current principal.",
+    READ_ONLY,
+    {
+      typeId: nonEmptyStringParameter("Declared OKF object type identifier."),
+      objectId: nonEmptyStringParameter("Object instance identifier."),
+    },
+    ["typeId", "objectId"],
+  ),
+  preview_action: defineTool(
+    "Preview a registered action after policy and precondition checks; does not execute the action.",
+    READ_ONLY,
+    {
+      actionId: nonEmptyStringParameter("Server-registered action identifier."),
+      objectId: nonEmptyStringParameter("Target object identifier."),
+      inputs: objectParameter("Typed inputs declared by the registered action."),
+    },
+    ["actionId", "objectId"],
+  ),
+  execute_action: defineTool(
+    "Execute only a server-registered action bound to an unexpired preview, current authorization, object state, and idempotency key. Does not accept SQL, scripts, or endpoints.",
+    ACTION_EXECUTION,
+    {
+      previewId: nonEmptyStringParameter("Server-issued preview ID returned by preview_action."),
+      idempotencyKey: nonEmptyStringParameter("Caller-generated idempotency key; 1-128 safe ASCII characters.", { maxLength: 128 }),
+    },
+    ["previewId", "idempotencyKey"],
+  ),
+  get_action_status: defineTool(
+    "Read the status of an operation created by execute_action, limited to the authenticated principal that submitted it.",
+    READ_ONLY,
+    { operationId: nonEmptyStringParameter("Server-issued operation ID returned by execute_action.") },
+    ["operationId"],
   ),
   inspect_attested_computation: defineTool(
     "Statically inspect an Attested Computation contract and indexed inert artifacts; never execute it.",
@@ -478,13 +594,11 @@ const TOOL_DEFINITIONS = {
     },
     ["uri", "receipt"],
   ),
-  check_v02_migration: defineTool(
-    "Analyze a local or remote bundle for safe staged OKF v0.2 migration without creating proposals or writes.",
+  check_v03_migration: defineTool(
+    "Check whether an undeclared bundle is ready for an exact OKF v0.3 version declaration without creating proposals or writes. Already-declared v0.3 is a no-op; declared 0.1, 0.2, or other versions are unsupported.",
     READ_ONLY,
     {
       bundle: nonEmptyStringParameter("Bundle id to analyze; optional when exactly one root is loaded."),
-      actorMappings: objectParameter("Mappings keyed by URI, path, or $default; each value requires by plus confirmed: true."),
-      generatedPaths: stringArrayParameter("Paths generated elsewhere and therefore skipped from direct proposals.", { nonEmptyItems: true }),
     },
     [],
   ),
@@ -566,7 +680,7 @@ const TOOL_DEFINITIONS = {
     {
       bundle: nonEmptyStringParameter("Writable root id; optional when exactly one local root is configured."),
       path: nonEmptyStringParameter("Safe bundle-relative Markdown path for the computation concept."),
-      frontmatter: objectParameter("Complete strict OKF v0.2 Attested Computation frontmatter."),
+      frontmatter: objectParameter("Complete strict OKF v0.3 Attested Computation frontmatter."),
       body: stringParameter("Markdown body, including inline computation when no computation file is declared."),
       computationPath: nonEmptyStringParameter("Bundle-relative path of the optional external computation file."),
       computationContent: stringParameter("Text content for the optional external computation file."),
@@ -574,14 +688,12 @@ const TOOL_DEFINITIONS = {
     },
     ["path", "frontmatter"],
   ),
-  okf_propose_v02_migration: defineTool(
-    "Create a review-only Stage-A migration manifest plus individual child proposals; never accept them automatically.",
+  okf_propose_v03_migration: defineTool(
+    'Create one review-only proposal that adds okf_version: "0.3" to an undeclared bundle root index.md. Never accepts the proposal and never converts concept metadata.',
     LOCAL_WRITE,
     {
       bundle: nonEmptyStringParameter("Writable root id; optional when exactly one local root is configured."),
-      actorMappings: objectParameter("Mappings keyed by URI, path, or $default; each value requires by plus confirmed: true."),
-      generatedPaths: stringArrayParameter("Generated concept paths that must be migrated through their generator.", { nonEmptyItems: true }),
-      message: stringParameter("Optional migration review note."),
+      message: stringParameter("Optional review note."),
     },
     [],
   ),
@@ -730,7 +842,7 @@ const AUTHORING_MUTATION_TOOL_NAMES = new Set([
   "okf_propose_update",
   "okf_accept_proposal",
   "okf_reject_proposal",
-  "okf_propose_v02_migration",
+  "okf_propose_v03_migration",
 ]);
 const COMPUTATION_AUTHORING_TOOL_NAMES = new Set([
   "okf_propose_attested_computation",
@@ -1019,6 +1131,48 @@ function requireAuthoring(state) {
   return state.authoringService;
 }
 
+function requireQueryActionService(state) {
+  if (!state || !state.queryActionService) {
+    throw new ToolExecutionError(
+      "Query action service is not configured.",
+      "query_service_unavailable",
+    );
+  }
+  return state.queryActionService;
+}
+
+function defaultMcpPrincipalProvider(context) {
+  const authInfo = context && context.http && context.http.authInfo;
+  if (!authInfo || typeof authInfo !== "object") {
+    return undefined;
+  }
+  if (typeof authInfo.subject === "string" && authInfo.subject.trim()) {
+    return authInfo.subject.trim();
+  }
+  return undefined;
+}
+
+function queryActionDependencies(options) {
+  const config = options || {};
+  return {
+    queryActionService: config.queryActionService,
+    queryRepository: config.queryRepository,
+    policy: config.policy,
+    auditStore: config.auditStore,
+    actionAuditStore: config.actionAuditStore,
+    actionStateStore: config.actionStateStore,
+    actionDefinitions: config.actionDefinitions,
+    actionAdapters: config.actionAdapters,
+    objectRepository: config.objectRepository,
+    provenanceProvider: config.provenanceProvider,
+    previewTtlMs: config.previewTtlMs,
+    clock: config.clock,
+    principal: config.principal,
+    principalProvider: config.principalProvider || defaultMcpPrincipalProvider,
+    cursorSecret: config.cursorSecret,
+  };
+}
+
 function requireLiveAuthoring(state) {
   if (!state.allowWrite || !state.liveAuthoringService) {
     throw new Error("Live OKF authoring is not configured. Start the server with --write and --actor.");
@@ -1069,7 +1223,7 @@ function requireGraphConcept(index, uri) {
   return doc;
 }
 
-async function callTool(state, name, args) {
+async function callTool(state, name, args, context) {
   const index = state.index;
   if (state && typeof state.beforeToolCall === "function") {
     await state.beforeToolCall({ name, index });
@@ -1098,9 +1252,42 @@ async function callTool(state, name, args) {
         return jsonContent(listRelationTypes(index));
       case "list_edge_kinds":
         return jsonContent(listEdgeKinds(index));
+      case "query_objects":
+        return jsonContent(await expectedToolOperation(
+          () => requireQueryActionService(state).queryObjects(args, context),
+          { translateTypeError: true },
+        ));
       case "get_provenance":
+        if (args.typeId || args.objectId || args.resultId) {
+          return jsonContent(await expectedToolOperation(
+            () => requireQueryActionService(state).getDataProvenance(args, context),
+            { translateTypeError: true },
+          ));
+        }
         return jsonContent(await expectedToolOperation(
           () => getProvenance(index, args.uri, args),
+          { translateTypeError: true },
+        ));
+      case "list_actions":
+        return jsonContent(await expectedToolOperation(
+          () => requireQueryActionService(state).listActions(args, context),
+          { translateTypeError: true },
+        ));
+      case "preview_action":
+        return jsonContent(await expectedToolOperation(
+          () => requireQueryActionService(state).previewAction(args, context),
+          { translateTypeError: true },
+        ));
+      case "execute_action": {
+        const result = await expectedToolOperation(
+          () => requireQueryActionService(state).executeAction(args, context),
+          { translateTypeError: true },
+        );
+        return jsonContent(result, { structured: true, isError: result.status === "failed" });
+      }
+      case "get_action_status":
+        return jsonContent(await expectedToolOperation(
+          () => requireQueryActionService(state).getActionStatus(args, context),
           { translateTypeError: true },
         ));
       case "inspect_attested_computation":
@@ -1134,7 +1321,7 @@ async function callTool(state, name, args) {
           () => checkComputationReceipt(index, args.uri, args.receipt),
           { translateTypeError: true },
         ));
-      case "check_v02_migration": {
+      case "check_v03_migration": {
         const bundleId = args.bundle || (index.bundles.length === 1 ? index.bundles[0].id : "");
         if (!bundleId) {
           throw new ToolExecutionError("A bundle id is required when more than one OKF root is loaded.");
@@ -1143,7 +1330,7 @@ async function callTool(state, name, args) {
           throw new ToolExecutionError(`Unknown OKF bundle: ${bundleId}`);
         }
         return jsonContent(await expectedToolOperation(
-          () => checkV02Migration(index, Object.assign({}, args, { bundle: bundleId })),
+          () => checkV03Migration(index, Object.assign({}, args, { bundle: bundleId })),
           { translateTypeError: true },
         ));
       }
@@ -1200,11 +1387,11 @@ async function callTool(state, name, args) {
         );
         return jsonContent(result, { isError: result.created === false });
       }
-      case "okf_propose_v02_migration": {
+      case "okf_propose_v03_migration": {
         const result = await expectedToolOperation(
-          () => requireAuthoring(state).proposeV02Migration(args),
+          () => requireAuthoring(state).proposeV03Migration(args),
         );
-        return jsonContent(result, { isError: result.created === false });
+        return jsonContent(result, { isError: result.created === false && !result.noChange });
       }
       case "okf_list_proposals":
         return jsonContent(await expectedToolOperation(
@@ -1352,6 +1539,12 @@ function createState(bundleArgs, options) {
     allowCustomRelationTypes,
     repositoryMappings: (options && options.repositoryMappings) || new Map(),
   };
+  const actionDependencies = queryActionDependencies(options);
+  const suppliedQueryActionService = actionDependencies.queryActionService;
+  delete actionDependencies.queryActionService;
+  state.queryActionService = suppliedQueryActionService || createQueryActionService(Object.assign({}, actionDependencies, {
+    getIndex: () => state.index,
+  }));
   return state;
 }
 
@@ -1385,6 +1578,7 @@ async function createStateAsync(bundleArgs, options) {
       allowComputationAuthoring: options.allowComputationAuthoring,
       strictLinks: options.strictLinks || loaded.project.strictLinks,
       repositoryMappings: options.repositoryMappings,
+      ...queryActionDependencies(options),
     });
   }
   if (options && options.rootPath) {
@@ -1416,6 +1610,7 @@ async function createStateAsync(bundleArgs, options) {
       strictLinks: options.strictLinks,
       allowCustomRelationTypes: true,
       repositoryMappings: options.repositoryMappings,
+      ...queryActionDependencies(options),
     });
   }
   const remoteBundles = await fetchRemoteBundles((options && options.remoteBundles) || []);
@@ -1446,6 +1641,7 @@ async function createStateAsync(bundleArgs, options) {
     strictLinks: options && options.strictLinks,
     allowCustomRelationTypes: true,
     repositoryMappings: options && options.repositoryMappings,
+    ...queryActionDependencies(options),
   });
 }
 
@@ -1484,10 +1680,10 @@ function registerMcpInterface(state) {
           ? { outputSchema: fromJsonSchema(definition.outputSchema) }
           : {}),
       },
-      async (args) => {
+      async (args, context) => {
         const current = pendingToolCall.then(async () => {
           try {
-            return await callTool(state, name, args);
+            return await callTool(state, name, args, context);
           } catch {
             return jsonContent({
               error: "Internal tool error",

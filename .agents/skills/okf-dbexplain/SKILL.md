@@ -1,6 +1,6 @@
 ---
 name: okf-dbexplain
-description: Use this skill when the user wants to inspect a SQL database or generate or refresh the facts-only physical layer of an OKF v0.2 database Bundle with tables, columns, SQL bindings, relationships, observations, and overlay indexes. Use it for connection checks and reviewed sync previews. Do not use for Business authoring, live data answers, SQL execution, or database writes.
+description: Use this skill when the user wants to inspect a SQL database or generate or refresh the facts-only physical layer of an OKF v0.3 database Bundle with tables, columns, SQL bindings, relationships, observations, and overlay indexes. Use it for connection checks and reviewed sync previews. Do not use for Business authoring, live data answers, SQL execution, or database writes.
 ---
 
 # Sync OKF Database Facts

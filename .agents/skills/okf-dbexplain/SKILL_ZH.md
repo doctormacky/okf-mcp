@@ -1,6 +1,6 @@
 ---
 name: okf-dbexplain
-description: 当用户希望检查 SQL 数据库，或使用 dbexplain 生成、刷新 OKF v0.2 数据库 Bundle 的 facts-only 物理层时使用此技能，包括表、字段、SQL binding、关系、observations 和 overlay 索引。也用于连接检查和经过审核的同步预览。不要用于 Business 编写、实时问数、SQL 执行或数据库写入。
+description: 当用户希望检查 SQL 数据库，或使用 dbexplain 生成、刷新 OKF v0.3 数据库 Bundle 的 facts-only 物理层时使用此技能，包括表、字段、SQL binding、关系、observations 和 overlay 索引。也用于连接检查和经过审核的同步预览。不要用于 Business 编写、实时问数、SQL 执行或数据库写入。
 ---
 
 # 同步 OKF 数据库事实

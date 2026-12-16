@@ -13,10 +13,12 @@ okf-mcp 在 `.agents/skills/` 下提供五个相互独立的 Skill。可以单�
 | [okf-bundle-business](../.agents/skills/okf-bundle-business/) | 增补或纠正已有 query-ready Bundle 的 Business 知识 | “给客户数据集增加 buyer 别名并补订单状态枚举” |
 | [okf-nl2sql](../.agents/skills/okf-nl2sql/) | 把业务问题转换为单数据源只读 SQL 并返回真实结果 | “上个月各门店退款后的实际销售额是多少” |
 | [okf-knowledge-publisher](../.agents/skills/okf-knowledge-publisher/) | 预览、确认并发布中心 OKF 知识快照 | “把 workspace dry-run 后等我确认再发布” |
-| [okf-v02-migration](../.agents/skills/okf-v02-migration/) | 检查并迁移旧版 OKF v0.1 内容 | “预览这个目录的 v0.2 迁移” |
+| [okf-v03-migration](../.agents/skills/okf-v03-migration/) | 检查未声明版本的 Bundle 是否就绪，并准备仅用于版本声明的审核提案 | “检查 /data/catalog 是否可准入 OKF v0.3” |
 
 这些能力可以组成工作流，但组合由用户或 Agent Host 决定，不是 Skill 的安装依赖。
 缺少某项能力时，当前 Skill 应报告具体缺口，而不是假设另一个 Skill 可用。
+
+`okf-v03-migration` 不转换旧元数据，也不重写概念。它只检查未声明版本且已就绪的 Bundle，并可提案仅在 Bundle 根 `index.md` 增加精确的 `okf_version: "0.3"`；已声明 `0.1`、`0.2` 的 Bundle 会被拒绝，提案必须由人显式接受。
 
 ## `okf-dbexplain`
 

@@ -12,7 +12,7 @@ const REPOSITORY_SKILLS = [
   "okf-dbexplain",
   "okf-knowledge-publisher",
   "okf-nl2sql",
-  "okf-v02-migration",
+  "okf-v03-migration",
 ];
 const PORTABLE_SKILLS = ["okf-bundle-business", "okf-dbexplain", "okf-nl2sql"];
 const EVALUATED_SKILLS = ["okf-bundle-business", "okf-dbexplain", "okf-nl2sql"];

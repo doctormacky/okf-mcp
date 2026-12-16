@@ -111,6 +111,68 @@ test("present scalar version values are classified consistently even when unsupp
   const index = buildIndex([{ id: "versioned", root }]);
   assert.equal(index.bundles[0].okfVersion, "false");
   assert.equal(index.bundles[0].versionStatus, "unsupported");
+  assert.equal(validateIndex(index).conformant, false);
+});
+
+test("OKF v0.3 is accepted and a declared v0.2 Bundle is rejected", () => {
+  const v03 = fixture({
+    "index.md": "---\nokf_version: '0.3'\nx-owner: data-team\n---\n\n# Index\n\n- [Concept](concept.md)\n",
+    "concept.md": concept("type: Concept", "# Concept"),
+  });
+  const accepted = buildIndex([{ id: "v03", root: v03 }]);
+  assert.equal(accepted.bundles[0].versionStatus, "understood");
+  assert.equal(validateIndex(accepted).conformant, true);
+
+  const v02 = fixture({
+    "index.md": "---\nokf_version: '0.2'\n---\n\n# Index\n\n- [Concept](concept.md)\n",
+    "concept.md": concept("type: Concept", "# Concept"),
+  });
+  const rejected = buildIndex([{ id: "v02", root: v02 }]);
+  assert.equal(rejected.bundles[0].versionStatus, "unsupported");
+  assert.equal(validateIndex(rejected).conformant, false);
+  assert.equal(validateIndex(rejected).diagnostics.some((entry) => entry.code === "unsupported_okf_version"), true);
+});
+
+test("real Bundle version classification requires an exact quoted v0.3 string", () => {
+  for (const declaration of ['okf_version: "0.3"', "okf_version: '0.3'"]) {
+    const root = fixture({
+      "index.md": `---\n${declaration}\n---\n\n# Index\n\n- [Concept](concept.md)\n`,
+      "concept.md": concept("type: Concept", "# Concept"),
+    });
+    const index = buildIndex([{ id: "exact", root }]);
+    assert.equal(index.bundles[0].versionStatus, "understood", declaration);
+    assert.equal(validateIndex(index).conformant, true, declaration);
+  }
+
+  const unsupported = [
+    ["unquoted number", "okf_version: 0.3", "unsupported_okf_version"],
+    ["array", 'okf_version: ["0.3"]', "reserved_index_invalid_okf_version"],
+    ["null", "okf_version: null", "reserved_index_invalid_okf_version"],
+    ["empty string", 'okf_version: ""', "reserved_index_invalid_okf_version"],
+  ];
+  for (const [label, declaration, diagnosticCode] of unsupported) {
+    const root = fixture({
+      "index.md": `---\n${declaration}\n---\n\n# Index\n\n- [Concept](concept.md)\n`,
+      "concept.md": concept("type: Concept", "# Concept"),
+    });
+    const index = buildIndex([{ id: "unsupported", root }]);
+    const validation = validateIndex(index);
+    assert.equal(index.bundles[0].versionStatus, "unsupported", label);
+    assert.equal(validation.conformant, false, label);
+    assert.equal(
+      validation.diagnostics.some((entry) => entry.code === diagnosticCode),
+      true,
+      label,
+    );
+  }
+
+  const undeclaredRoot = fixture({
+    "index.md": "# Index\n\n- [Concept](concept.md)\n",
+    "concept.md": concept("type: Concept", "# Concept"),
+  });
+  const undeclared = buildIndex([{ id: "undeclared", root: undeclaredRoot }]);
+  assert.equal(undeclared.bundles[0].okfVersion, null);
+  assert.equal(undeclared.bundles[0].versionStatus, "undeclared");
 });
 
 test("authoring preserves nested extension frontmatter through YAML serialization", () => {
@@ -282,7 +344,7 @@ test("valid reserved index and log resources pass conformance", () => {
     "concept.md": concept("type: Unregistered Concept Type\nx-extra: accepted", "# Concept"),
     "index.md": [
       "---",
-      "okf_version: \"0.1\"",
+      "okf_version: \"0.3\"",
       "---",
       "",
       "# Bundle Index",

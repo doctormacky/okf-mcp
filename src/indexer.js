@@ -2,16 +2,23 @@
 
 const fs = require("fs");
 const path = require("path");
-const { normalizeSlashes, parseMarkdownFile, parseMarkdownText, safeRelativePath } = require("./parser");
+const {
+  classifyOkfVersion,
+  normalizeSlashes,
+  parseMarkdownFile,
+  parseMarkdownText,
+  safeRelativePath,
+} = require("./parser");
 const {
   buildAssetRegistry,
   collectAssetReferences,
+  inspectBundlePath,
   isExternalReference,
   isLocalAssetReference,
   mimeIsText,
 } = require("./assets");
 const { DEFAULT_RELATION_TYPES, loadProjectConfig } = require("./project");
-const { fetchRemoteBundles } = require("./remote");
+const { fetchRemoteBundles, REMOTE_INVENTORY_PATHS } = require("./remote");
 const { validateIndex } = require("./validation");
 
 function sanitizeBundleId(value, fallback) {
@@ -19,9 +26,21 @@ function sanitizeBundleId(value, fallback) {
   return raw.replace(/[^A-Za-z0-9_.-]+/g, "-").replace(/^-+|-+$/g, "") || "bundle";
 }
 
+function copyRemoteInventory(source, target) {
+  if (source && target && source[REMOTE_INVENTORY_PATHS]) {
+    Object.defineProperty(target, REMOTE_INVENTORY_PATHS, {
+      configurable: false,
+      enumerable: false,
+      value: source[REMOTE_INVENTORY_PATHS],
+      writable: false,
+    });
+  }
+  return target;
+}
+
 function parseBundleArg(arg, index) {
   if (arg && typeof arg === "object") {
-    return {
+    return copyRemoteInventory(arg, {
       id: sanitizeBundleId(arg.id, `bundle-${index + 1}`),
       root: arg.remote ? "" : path.resolve(arg.root),
       remote: Boolean(arg.remote),
@@ -30,7 +49,7 @@ function parseBundleArg(arg, index) {
       assets: Array.isArray(arg.assets) ? arg.assets : [],
       include: Array.isArray(arg.include) ? arg.include : [],
       exclude: Array.isArray(arg.exclude) ? arg.exclude : [],
-    };
+    });
   }
   const text = String(arg || "");
   const eq = text.indexOf("=");
@@ -54,7 +73,7 @@ function documentOverrideKey(bundleId, relativePath) {
 function uniqueBundleIds(bundles) {
   return bundles.map((bundle) => {
     const base = sanitizeBundleId(bundle.id);
-    return {
+    return copyRemoteInventory(bundle, {
       id: base,
       root: bundle.remote ? "" : path.resolve(bundle.root),
       remote: Boolean(bundle.remote),
@@ -63,7 +82,7 @@ function uniqueBundleIds(bundles) {
       assets: Array.isArray(bundle.assets) ? bundle.assets : [],
       include: bundle.include || [],
       exclude: bundle.exclude || [],
-    };
+    });
   });
 }
 
@@ -137,6 +156,9 @@ function walkMarkdown(root) {
   }
   const entries = fs.readdirSync(root, { withFileTypes: true });
   entries.forEach((entry) => {
+    if (entry.name.startsWith(".") || entry.isSymbolicLink()) {
+      return;
+    }
     const full = path.join(root, entry.name);
     if (entry.isDirectory()) {
       out.push.apply(out, walkMarkdown(full));
@@ -147,6 +169,10 @@ function walkMarkdown(root) {
     }
   });
   return out.sort();
+}
+
+function hasDotSegment(relativePath) {
+  return normalizeSlashes(relativePath).split("/").some((segment) => segment.startsWith("."));
 }
 
 function documentAtPath(documentsByPath, pathUri) {
@@ -183,7 +209,7 @@ function portableConceptKeys(value) {
 
 function portableConceptMatches(index, value) {
   for (const key of portableConceptKeys(value)) {
-    const matches = (index.documents || []).filter((doc) => doc.conceptId === key || doc.path === key);
+    const matches = (index.concepts || []).filter((doc) => doc.conceptId === key || doc.path === key);
     if (matches.length) {
       return matches.sort((left, right) => left.uri.localeCompare(right.uri));
     }
@@ -198,7 +224,7 @@ function resolveConcept(index, locator) {
   }
   const fragmentless = normalizeSlashes(raw).split("#")[0];
   const byUri = index.byUri && (index.byUri.get(raw) || index.byUri.get(fragmentless));
-  if (byUri) {
+  if (byUri && byUri.kind === "concept" && byUri.valid) {
     return byUri;
   }
   if ((index.ambiguousAliases || new Set()).has(raw)
@@ -214,7 +240,7 @@ function resolveConcept(index, locator) {
   for (const key of portableConceptKeys(uriMatch ? `${uriMatch[1]}/${uriMatch[2]}` : fragmentless)) {
     if ((index.ambiguousConceptIds || new Set()).has(key)) return null;
     const owner = index.byConceptId && index.byConceptId.get(key);
-    if (owner) return owner;
+    if (owner && owner.kind === "concept" && owner.valid) return owner;
   }
   return null;
 }
@@ -435,7 +461,75 @@ function relativeReferencePath(fromPath, reference) {
   if (!relative || relative === "." || relative === ".." || relative.startsWith("../") || path.posix.isAbsolute(relative)) {
     return null;
   }
+  if (hasDotSegment(relative)) {
+    return null;
+  }
   return normalizeSlashes(relative);
+}
+
+function buildRemoteInventory(bundle) {
+  const files = new Set();
+  const directories = new Set([""]);
+  function add(relativePath) {
+    const raw = normalizeSlashes(String(relativePath || "").trim());
+    if (!raw || raw.includes("\0") || isExternalReference(raw)) {
+      return;
+    }
+    const normalized = relativeReferencePath("", raw);
+    if (!normalized) {
+      return;
+    }
+    const filePath = normalized.replace(/\/+$/g, "");
+    if (!filePath) {
+      return;
+    }
+    files.add(filePath);
+    let directory = path.posix.dirname(filePath);
+    while (directory && directory !== ".") {
+      directories.add(directory);
+      directory = path.posix.dirname(directory);
+    }
+  }
+  ((bundle && bundle.documents) || []).forEach((doc) => add(doc && doc.path));
+  ((bundle && bundle.assets) || []).forEach((asset) => add(asset && asset.path));
+  return { files, directories };
+}
+
+function remoteInventoryFor(bundle, cache) {
+  const explicit = bundle && bundle[REMOTE_INVENTORY_PATHS];
+  if (explicit && explicit.files && explicit.directories) {
+    return explicit;
+  }
+  if (!cache.has(bundle.id)) {
+    cache.set(bundle.id, buildRemoteInventory(bundle));
+  }
+  return cache.get(bundle.id);
+}
+
+function bundleTargetKind(bundle, relativePath, remoteInventoryCache) {
+  if (!bundle || !relativePath && relativePath !== "" || hasDotSegment(relativePath)
+    || bundleExcludesPath(bundle, relativePath)) {
+    return null;
+  }
+  if (bundle.remote) {
+    const inventory = remoteInventoryFor(bundle, remoteInventoryCache);
+    if (inventory.files && inventory.files.has(relativePath)) {
+      return "file";
+    }
+    if (inventory.directories && inventory.directories.has(relativePath)) {
+      return "directory";
+    }
+    return null;
+  }
+  if (!bundle.root) {
+    return null;
+  }
+  try {
+    const inspected = inspectBundlePath(bundle.root, relativePath);
+    return inspected.kind === "file" || inspected.kind === "directory" ? inspected.kind : null;
+  } catch {
+    return null;
+  }
 }
 
 function semanticReferences(doc) {
@@ -458,6 +552,7 @@ function semanticReferences(doc) {
     }
   });
   add("computation", "computation", frontmatter.computation);
+  add("superseded_by", "superseded_by", frontmatter.superseded_by);
   if (frontmatter.executor && typeof frontmatter.executor === "object" && !Array.isArray(frontmatter.executor)) {
     add("executor", "executor.resource", frontmatter.executor.resource);
   }
@@ -498,7 +593,7 @@ function buildIndex(bundleArgs, options) {
     if (bundle.remote) {
       (bundle.documents || []).forEach((remoteDoc) => {
         const relativePath = normalizeSlashes(remoteDoc.path);
-        if (!bundleAllowsPath(bundle, relativePath)) {
+        if (hasDotSegment(relativePath) || !bundleAllowsPath(bundle, relativePath)) {
           return;
         }
         try {
@@ -555,8 +650,8 @@ function buildIndex(bundleArgs, options) {
       }
     };
     walkMarkdown(bundle.root).forEach((filePath) => {
-      const relativePath = safeRelativePath(bundle.root, filePath) || normalizeSlashes(filePath);
-      if (!bundleAllowsPath(bundle, relativePath)) {
+      const relativePath = safeRelativePath(bundle.root, filePath);
+      if (relativePath === null || hasDotSegment(relativePath) || !bundleAllowsPath(bundle, relativePath)) {
         return;
       }
       const key = documentOverrideKey(bundle.id, relativePath);
@@ -572,7 +667,7 @@ function buildIndex(bundleArgs, options) {
         return;
       }
       const relativePath = normalizeSlashes(String(key).slice(prefix.length));
-      if (indexedPaths.has(relativePath) || !bundleAllowsPath(bundle, relativePath)) {
+      if (hasDotSegment(relativePath) || indexedPaths.has(relativePath) || !bundleAllowsPath(bundle, relativePath)) {
         return;
       }
       indexLocalDocument(
@@ -593,6 +688,9 @@ function buildIndex(bundleArgs, options) {
     if (!byPathUri.has(doc.pathUri)) {
       byPathUri.set(doc.pathUri, doc);
     }
+    if (doc.kind !== "concept" || !doc.valid) {
+      return;
+    }
     if (byCanonicalUri.has(doc.uri)) {
       errors.push({ code: "duplicate_concept_id", uri: doc.uri, message: "Duplicate canonical OKF Concept ID." });
       return;
@@ -604,6 +702,9 @@ function buildIndex(bundleArgs, options) {
   });
 
   const localDocuments = documents.filter((doc) => {
+    if (doc.kind !== "concept") {
+      return false;
+    }
     const bundle = bundles.find((entry) => entry.id === doc.bundle);
     return bundle && !bundle.remote;
   });
@@ -639,7 +740,7 @@ function buildIndex(bundleArgs, options) {
   const byAssetKey = new Map(assets.map((asset) => [`${asset.bundle}\u0000${asset.path}`, asset]));
   const byAssetUri = new Map(assets.map((asset) => [asset.uri, asset]));
   const aliasOwners = new Map();
-  documents.forEach((doc) => {
+  concepts.forEach((doc) => {
     (doc.uriAliases || [doc.pathUri]).forEach((alias) => {
       const canonicalOwner = byCanonicalUri.get(alias);
       if (canonicalOwner && canonicalOwner !== doc) {
@@ -673,7 +774,11 @@ function buildIndex(bundleArgs, options) {
   });
 
   const edges = [];
+  const remoteInventoryCache = new Map();
   documents.forEach((doc) => {
+    if (doc.kind === "document") {
+      return;
+    }
     const bundle = bundles.find((entry) => entry.id === doc.bundle);
     doc.links.forEach((link) => {
       const resolved = resolveLinkPath(bundle, doc.path, link.href, byPathUri);
@@ -690,10 +795,25 @@ function buildIndex(bundleArgs, options) {
         });
         return;
       }
-      const target = documentAtPath(byPathUri, `okf://${doc.bundle}/${resolved.path}`);
+      const linkedDocument = documentAtPath(byPathUri, `okf://${doc.bundle}/${resolved.path}`);
+      let target = null;
+      if (linkedDocument) {
+        target = linkedDocument.kind === "concept" || linkedDocument.reserved
+          ? linkedDocument.uri
+          : linkedDocument.pathUri;
+      } else {
+        const targetKind = bundleTargetKind(bundle, resolved.path, remoteInventoryCache);
+        if (targetKind === "file") {
+          target = resolved.path.toLowerCase().endsWith(".md")
+            ? resolved.uri
+            : assetUri(bundle.id, resolved.path);
+        } else if (targetKind === "directory") {
+          target = resolved.uri;
+        }
+      }
       const edge = {
         source: doc.uri,
-        target: target ? target.uri : resolved.uri,
+        target: target || resolved.uri,
         kind: "markdown_link",
         text: link.text || "",
         href: link.href,
@@ -711,6 +831,9 @@ function buildIndex(bundleArgs, options) {
         });
       }
     });
+    if (doc.kind !== "concept") {
+      return;
+    }
     doc.relations.map((relation) => relationFrom(relation, doc)).forEach((relation) => {
       const type = String(relation.type || "related_to");
       const targetUri = String(relation.target || "").trim();
@@ -912,19 +1035,13 @@ function buildIndex(bundleArgs, options) {
   };
   bundles.forEach((bundle) => {
     const rootIndex = documents.find((doc) => doc.bundle === bundle.id && doc.path === "index.md");
-    const okfVersion = rootIndex
-      && rootIndex.frontmatter
-      && Object.prototype.hasOwnProperty.call(rootIndex.frontmatter, "okf_version")
-      ? rootIndex.frontmatter.okf_version
+    const version = classifyOkfVersion(rootIndex && rootIndex.frontmatter);
+    bundle.okfVersion = version.declared
+      && version.value !== null
+      && version.value !== undefined
+      ? String(version.value)
       : null;
-    bundle.okfVersion = okfVersion === null ? null : String(okfVersion);
-    bundle.versionStatus = bundle.okfVersion === "0.2"
-      ? "understood"
-      : bundle.okfVersion === "0.1"
-        ? "legacy"
-        : bundle.okfVersion
-          ? "unsupported"
-          : "undeclared";
+    bundle.versionStatus = version.status;
     bundle.documentCount = documents.filter((doc) => doc.bundle === bundle.id).length;
     bundle.assetCount = assets.filter((asset) => asset.bundle === bundle.id).length;
   });
@@ -992,10 +1109,13 @@ function conceptSignals(doc, detailed) {
   const computation = signals.computation;
   const output = {
     status: signals.status,
+    statusKnown: signals.statusKnown,
+    currentKnowledge: signals.currentKnowledge,
     staleAfter: signals.staleAfter,
     freshness: signals.freshness,
     asOf: signals.asOf,
     trustTier: signals.trustTier,
+    verificationValid: signals.verificationValid,
     sourceCount: Array.isArray(signals.sources) ? signals.sources.length : 0,
     hasSources: Array.isArray(signals.sources) && signals.sources.length > 0,
     sourcesOrigin: signals.sourcesOrigin,
@@ -1014,6 +1134,7 @@ function conceptSignals(doc, detailed) {
     output.sources = signals.sources || [];
     output.usageWindow = signals.usageWindow;
     output.verifiedEvents = signals.verifiedEvents || [];
+    output.currentVerifiedEvents = signals.currentVerifiedEvents || [];
     output.diagnostics = signals.diagnostics || [];
     if (computation) {
       output.computation = Object.assign({}, computation);

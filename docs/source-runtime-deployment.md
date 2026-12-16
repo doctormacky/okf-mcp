@@ -4,6 +4,23 @@ This project can be deployed to agent environments without an internal npm
 registry. Prepare a complete runtime directory once, then distribute it as an
 immutable artifact.
 
+## Version Boundaries
+
+This revision is software/package version `0.9.0`. That version is independent
+of the knowledge format: the runtime supports OKF v0.3 only. Undeclared Bundles
+remain usable for basic indexing, validation, and v0.3 admission checks, while
+object queries require the Bundle-root `index.md` to declare the exact quoted
+string `okf_version: "0.3"`. Declared `0.1`, `0.2`, or other non-`0.3` scalar
+versions fail with `unsupported_okf_version`; array, null/empty, or object
+values fail with `reserved_index_invalid_okf_version`. The runtime is not a
+cross-version reader.
+
+The sole OKF v0.3 reference bundle is
+[`okf/bundles/okf-mcp/`](../okf/bundles/okf-mcp/). Database Bundle generation and
+probes also require external `dbexplain >= v0.1.11`, which has its own version
+boundary. For this revision, install from Git source; do not assume an npm
+package already contains the OKF v0.3 tools.
+
 ## Build The Runtime
 
 Node.js 22 or newer is required.

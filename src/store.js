@@ -740,7 +740,7 @@ class FileConceptStore {
     const manifest = Object.assign({
       id,
       status: "proposed",
-      kind: "okf-v0.2-stage-a",
+      kind: "okf-v0.3-admission",
       createdAt: timestamp,
       updatedAt: timestamp,
     }, input, { id });

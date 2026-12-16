@@ -31,7 +31,7 @@ function makeProject(options) {
   ].join("\n"), "utf8");
   fs.writeFileSync(path.join(bundle, "alpha.md"), [
     "---",
-    ...(config.invalid ? [] : ["type: Spec"]),
+    ...(config.invalid ? ["type: Spec", "id: local-id"] : ["type: Spec"]),
     "title: Alpha",
     "description: CLI contract fixture",
     "---",
@@ -270,56 +270,79 @@ test("CLI separates usage, validation, and operational failures", async () => {
   }
 });
 
-test("CLI treats malformed structured command arguments as usage errors", async () => {
+test("CLI rejects removed migration arguments and unknown migration options", async () => {
   const fixture = makeProject();
   await assert.rejects(
-    main(["--project", fixture.projectPath, "migrate", "preview", "cli", "{bad"]),
+    main(["--project", fixture.projectPath, "migrate", "preview", "cli", "extra"]),
     (error) => error instanceof UsageError
       && exitCodeForError(error) === 2
-      && /actor mappings must be valid JSON/.test(error.message),
+      && /no extra arguments/.test(error.message),
   );
   await assert.rejects(
-    main(["--project", fixture.projectPath, "migrate", "preview", "cli", "[]"]),
+    main(["--project", fixture.projectPath, "migrate", "preview", "cli", "--generated-path", "legacy.md"]),
     (error) => error instanceof UsageError
       && exitCodeForError(error) === 2
-      && /actor mappings must be a JSON object/.test(error.message),
+      && /Unknown option: --generated-path/.test(error.message),
   );
 });
 
-test("single-root migration preview does not require a bundle id", async () => {
+test("single-root migration preview proposes only a v0.3 declaration and does not write the bundle", async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "okf-cli-root-migration-"));
-  fs.writeFileSync(path.join(root, "index.md"), [
+  const indexText = [
     "---",
-    "okf_version: \"0.2\"",
+    "title: Finance",
+    "license: CC-BY-4.0",
+    "x-owner: finance",
     "---",
     "",
     "# Index",
     "",
     "- [Alpha](alpha.md)",
     "",
-  ].join("\n"), "utf8");
-  fs.writeFileSync(path.join(root, "alpha.md"), [
+  ].join("\n");
+  const alphaText = [
     "---",
     "type: Reference",
     "title: Alpha",
+    "timestamp: 2026-05-28T22:53:05Z",
     "---",
     "",
     "# Alpha",
+    "# Citations",
     "",
-  ].join("\n"), "utf8");
+    "- unsupported legacy entry",
+    "",
+  ].join("\n");
+  fs.writeFileSync(path.join(root, "index.md"), indexText, "utf8");
+  fs.writeFileSync(path.join(root, "alpha.md"), alphaText, "utf8");
   const previousExitCode = process.exitCode;
-  process.exitCode = 0;
   try {
+    process.exitCode = 0;
     const output = await captureStdout(() => main([
       "--root",
       root,
       "migrate",
       "preview",
-      '{"$default":{"by":"human:owner","confirmed":true}}',
     ]));
     assert.equal(process.exitCode, 0);
-    assert.match(output, /"targetVersion": "0\.2"/);
+    assert.match(output, /"targetVersion": "0\.3"/);
+    assert.match(output, /"classification": "undeclared"/);
+    assert.match(output, /"kind": "bundle_version_declaration"/);
+    assert.match(output, /"okf_version": "0\.3"/);
     assert.match(output, new RegExp(`"bundle": "${path.basename(root)}"`));
+    assert.equal(fs.readFileSync(path.join(root, "index.md"), "utf8"), indexText);
+
+    fs.writeFileSync(path.join(root, "index.md"), indexText.replace("---", "---\nokf_version: \"0.2\"", 1), "utf8");
+    process.exitCode = 0;
+    const rejected = await captureStdout(() => main([
+      "--root",
+      root,
+      "migrate",
+      "preview",
+    ]));
+    assert.equal(process.exitCode, 1);
+    assert.match(rejected, /"classification": "blocked"/);
+    assert.match(rejected, /"code": "unsupported_okf_version"/);
   } finally {
     process.exitCode = previousExitCode;
   }

@@ -36,7 +36,7 @@ function makeRoot() {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "okf-root-mode-"));
   write(root, "index.md", [
     "---",
-    "okf_version: \"0.2\"",
+    "okf_version: \"0.3\"",
     "---",
     "",
     "# Root",
@@ -115,7 +115,7 @@ test("URI-shaped portable locators remain unique and never override canonical id
   write(aggregate, "domain/bar.md", concept("Valid bar"));
   write(duplicate, "domain/bar.md", "---\ntitle: Invalid bar\n---\n\n# Invalid bar\n");
   const invalidPortable = buildIndex([{ id: "aggregate", root: aggregate }, { id: "owner", root: duplicate }]);
-  assert.equal(recoverConceptLocator(invalidPortable, "okf://domain/bar.md").status, "ambiguous");
+  assert.equal(recoverConceptLocator(invalidPortable, "okf://domain/bar.md").status, "replacement_found");
 
   write(domain, "invalid-a.md", "---\nid: okf://domain/alias\ntitle: Invalid A\n---\n");
   write(duplicate, "invalid-b.md", "---\nid: okf://domain/alias\ntitle: Invalid B\n---\n");
@@ -123,8 +123,9 @@ test("URI-shaped portable locators remain unique and never override canonical id
   const invalidAlias = buildIndex([
     { id: "aggregate", root: aggregate }, { id: "owner-a", root: domain }, { id: "owner-b", root: duplicate },
   ]);
-  assert.equal(recoverConceptLocator(invalidAlias, "okf://domain/alias").status, "ambiguous");
-  assert.equal(recoverConceptLocator(invalidAlias, "okf://domain/alias").retryWith, undefined);
+  assert.equal(recoverConceptLocator(invalidAlias, "okf://domain/alias").status, "replacement_found");
+  assert.equal(recoverConceptLocator(invalidAlias, "okf://domain/alias").retryWith.uri,
+    "okf://aggregate/domain/alias");
 
   write(aggregate, "domain/invalid-only.md", "---\ntitle: Invalid only\n---\n");
   const invalidOnly = buildIndex([{ id: "aggregate", root: aggregate }]);
@@ -160,14 +161,22 @@ test("root mode configures review-only authoring without a project manifest", as
   const proposeTool = tools.tools.find((entry) => entry.name === "okf_propose_concept");
   assert.ok(proposeTool);
   assert.equal(proposeTool.inputSchema.required.includes("bundle"), false);
+  const migrationProposeTool = tools.tools.find((entry) => entry.name === "okf_propose_v03_migration");
+  assert.ok(migrationProposeTool);
+  assert.equal((migrationProposeTool.inputSchema.required || []).includes("bundle"), false);
   const proposed = await callJson(client, "okf_propose_concept", {
     path: "new.md",
     frontmatter: { type: "Reference", title: "New" },
     body: "# New",
   });
   assert.equal(proposed.payload.created, true);
-  const migration = await callJson(client, "check_v02_migration");
+  const migration = await callJson(client, "check_v03_migration");
   assert.equal(migration.payload.bundle, path.basename(root));
+  assert.equal(migration.payload.classification, "v0.3");
+  const migrationNoOp = await callJson(client, "okf_propose_v03_migration", {});
+  assert.notEqual(migrationNoOp.result.isError, true);
+  assert.equal(migrationNoOp.payload.created, false);
+  assert.equal(migrationNoOp.payload.noChange, true);
   const read = await callJson(client, "get_concept", { id: "nested/beta" });
   assert.equal(read.payload.conceptId, "nested/beta");
   const compatible = await callJson(client, "get_concept", { uri: "okf://nested/beta.md" });

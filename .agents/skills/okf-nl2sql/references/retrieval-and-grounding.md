@@ -13,7 +13,7 @@ question.
    repeated hits by URI. Do not add BM25 scores from separate queries.
 4. Retrieve likely Metrics, Business Terms, Semantic Datasets, Saved Queries,
    Policies, and physical Table Concepts. Read full candidates with `get_concept`
-   and follow their graph edges with the available neighbor/subgraph tools.
+   and follow their graph edges with `get_neighbors`, `get_subgraph`, or `get_graph` as needed.
 5. Select a Bundle only when one Bundle and one instance label cover every
    required slot. If several business domains fully match, ask the user to choose
    the domain in business language.

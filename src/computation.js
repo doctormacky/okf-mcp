@@ -3,7 +3,7 @@
 const crypto = require("crypto");
 const { mimeIsText } = require("./assets");
 const { conceptSignals, resolveConcept } = require("./indexer");
-const { normalizeV02Signals } = require("./v02");
+const { normalizeV03Signals } = require("./signals");
 
 function requireConcept(index, uri) {
   const doc = resolveConcept(index, uri);
@@ -78,7 +78,7 @@ function signalsFor(index, doc, asOf) {
   if (!asOf) {
     return doc.signals;
   }
-  const normalized = normalizeV02Signals(doc, { asOf });
+  const normalized = normalizeV03Signals(doc, { asOf });
   if (normalized.computation && doc.signals && doc.signals.computation) {
     normalized.computation.structuralReady = normalized.computation.ready;
     normalized.computation.assetsReady = doc.signals.computation.assetsReady;

@@ -24,7 +24,7 @@ function makeRoot() {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "okf-live-mcp-contract-"));
   fs.writeFileSync(path.join(root, "index.md"), [
     "---",
-    "okf_version: \"0.2\"",
+    "okf_version: \"0.3\"",
     "---",
     "",
     "# Contract fixture",

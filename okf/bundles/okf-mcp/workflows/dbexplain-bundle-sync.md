@@ -2,7 +2,7 @@
 id: okf://okf-mcp/workflows/dbexplain-bundle-sync
 type: OKF Generation Workflow
 title: dbexplain Database Bundle Synchronization
-description: Generates and continuously synchronizes a dedicated OKF v0.2 Bundle from configured SQL database metadata.
+description: Generates and continuously synchronizes a dedicated OKF v0.3 Bundle from configured SQL database metadata.
 tags: [okf, dbexplain, database, generator, workflow]
 relations:
   - type: related_to

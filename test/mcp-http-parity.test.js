@@ -31,7 +31,8 @@ function makeRoot() {
 
 test("Streamable HTTP transport exposes the same tools and resources as stdio", async (t) => {
   const root = makeRoot();
-  const httpServer = await runStreamableHttpServer([root], {});
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const httpServer = await runStreamableHttpServer([root], { port: 0 });
   t.after(async () => {
     await httpServer.handler.close();
     await new Promise((resolve) => httpServer.server.close(resolve));

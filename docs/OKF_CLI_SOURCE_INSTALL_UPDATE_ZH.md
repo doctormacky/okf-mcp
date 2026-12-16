@@ -1,8 +1,8 @@
 # okf CLI 源码安装、命令注册与更新手册
 
 本文说明如何从源码安装本项目、把 `okf` 注册为系统命令，以及后续如何安全更新和回滚。
-本文同时说明 `okf` CLI 与 `okf-dbexplain`、`okf-bundle-business`、`okf-nl2sql`
-Skill 的区别。
+本文同时说明 `okf` CLI 与 `okf-dbexplain`、`okf-bundle-business`、`okf-nl2sql`、
+`okf-knowledge-publisher`、`okf-v03-migration` 等内置 Skill 的区别。
 
 ## 1. 需要区分的独立能力
 
@@ -70,7 +70,7 @@ $okf-nl2sql 查询上个月各门店退款后的实际销售额
 - Git
 - Node.js 22 或更高版本
 - npm
-- 使用数据库 Bundle 功能时，`dbexplain` 必须已安装到 `PATH`
+- 使用数据库 Bundle 功能时，`dbexplain >= v0.1.11` 必须已安装到 `PATH`
 - dbexplain 配置中的 SQL DSN 必须具有唯一、稳定的 `?label=`
 
 检查环境：
@@ -92,7 +92,7 @@ git clone https://github.com/doctormacky/okf-mcp.git
 cd okf-mcp
 ```
 
-`git clone` 只能获取已经提交并推送到远端的代码。本地未提交或未推送的功能不会出现在新 clone 中。
+`git clone` 只能获取已经提交并推送到远端的代码。本地未提交或未推送的功能不会出现在新 clone 中。本次请以 Git 源码安装为准；不要假设 npm 包已经包含这些 OKF v0.3 工具。
 
 安装锁文件声明的精确依赖：
 
@@ -115,6 +115,14 @@ npm run pack:check
 node bin/okf-mcp.js --version
 node bin/okf-mcp.js dbexplain --help
 ```
+
+`node bin/okf-mcp.js --version` 与后续的 `okf --version` 输出的是**软件 / 包版本**（当前 `0.9.0`），不是知识格式版本。三者需要分开理解：
+
+- **软件 / 包版本：** `0.9.0`（见 `package.json` 与 `okf --version`）；
+- **知识格式：** 仅 OKF v0.3。对象查询要求 Bundle 根 `index.md` 显式声明精确字符串 `okf_version: "0.3"`；未声明版本的 Bundle 仍可基础索引、校验并进入 v0.3 准入，已声明的 `0.1`、`0.2` 或其他非 `0.3` 标量返回 `unsupported_okf_version`；
+- **外部 dbexplain CLI：** 数据库 Bundle 生成与探测要求 `>= v0.1.11`。
+
+`okf_version` 为数组、空值 `null`、空字符串或对象时返回 `reserved_index_invalid_okf_version`；本运行时不是跨版本读取器。不要手改 Bundle 版本元数据，使用 [okf-v03-migration](../.agents/skills/okf-v03-migration/) 或只读 `check_v03_migration` 检查；在本地 `--authoring` 下，`okf_propose_v03_migration` 只创建一条仅限版本声明的审核提案，保留原有根元数据与正文，不转换概念元数据，且必须由人显式接受。仓库唯一 OKF v0.3 参考包为 [okf/bundles/okf-mcp/](../okf/bundles/okf-mcp/)。详细契约见 [OKF_V03_MCP_TOOLS_ZH.md](OKF_V03_MCP_TOOLS_ZH.md)。
 
 以上步骤证明源码可以运行，但此时不一定已经把 `okf` 注册到系统 `PATH`。
 
@@ -212,7 +220,7 @@ okf --version
 okf dbexplain --help
 ```
 
-`npm ci` 会根据新的 `package-lock.json` 重建 `node_modules`，但不会主动删除指向当前仓库的全局 `npm link`。
+这里检查的是软件 / 包版本，不是 Bundle 的 OKF 格式版本。`npm ci` 会根据新的 `package-lock.json` 重建 `node_modules`，但不会主动删除指向当前仓库的全局 `npm link`。
 
 注意：项目版本号可能没有在每个 Commit 中递增，所以仅检查 `okf --version` 不足以证明使用的是哪个源码版本。生产记录应同时保存完整 Commit SHA。
 
@@ -252,6 +260,8 @@ ls -l "$(command -v okf)"
 .agents/skills/okf-dbexplain/SKILL.md
 .agents/skills/okf-bundle-business/SKILL.md
 .agents/skills/okf-nl2sql/SKILL.md
+.agents/skills/okf-knowledge-publisher/SKILL.md
+.agents/skills/okf-v03-migration/SKILL.md
 ```
 
 源码更新后，建议重新打开项目或创建新会话，再显式调用：
@@ -270,7 +280,8 @@ ln -sfn "$PWD/.agents/skills/okf-bundle-business" "$CODEX_SKILL_ROOT/okf-bundle-
 ln -sfn "$PWD/.agents/skills/okf-nl2sql" "$CODEX_SKILL_ROOT/okf-nl2sql"
 ```
 
-上面三条命令彼此独立；不需要的 Skill 可以不链接。其它 Agent Host 使用其自身的 Skills
+上面三条命令彼此独立；不需要的 Skill 可以不链接。`okf-knowledge-publisher` 与
+`okf-v03-migration` 也可按同样方式单独建立链接。其它 Agent Host 使用其自身的 Skills
 目录和注册方式。
 
 仓库移动后需要重建该链接。若 Codex 尚未显示新 Skill，重新打开项目或新建会话，让 Skill 列表从磁盘刷新。

@@ -1,9 +1,6 @@
 "use strict";
 
-const CONFORMANCE_WARNING_CODES = new Set([
-  "missing_frontmatter",
-  "missing_type",
-]);
+const CONFORMANCE_WARNING_CODES = new Set();
 
 const PROJECT_INVALID_WARNING_CODES = new Set([
   "invalid_id",
@@ -97,7 +94,7 @@ function validateIndex(index, bundle) {
     entry.layer === "conformance" && entry.severity === "error"
   ));
   const projectDiagnostics = diagnostics.filter((entry) => entry.layer === "project");
-  const advisories = diagnostics.filter((entry) => entry.layer === "v0.2");
+  const advisories = diagnostics.filter((entry) => entry.layer === "v0.3");
   const computations = documents.filter((doc) => doc.signals && doc.signals.computation);
   const conformant = conformanceErrors.length === 0;
   const validForProject = conformant

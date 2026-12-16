@@ -23,7 +23,7 @@ const {
   resolveConcept,
   validateIndex,
 } = require("./indexer");
-const { validActor } = require("./v02");
+const { validActor } = require("./signals");
 
 const MAX_CHANGES = 100;
 const MAX_COMMIT_MESSAGE_BYTES = 1024;
@@ -773,7 +773,7 @@ class LiveAuthoringService {
         });
         return;
       }
-      (document.warnings || []).filter((entry) => entry.layer === "v0.2").forEach((entry) => {
+      (document.warnings || []).filter((entry) => entry.layer === "v0.3").forEach((entry) => {
         candidateDiagnostics.push(Object.assign({}, entry, {
           severity: "error",
           bundle: candidate.bundle,

@@ -17,7 +17,7 @@ const {
   isLocalAssetReference,
   resolveBundleAssetPath,
 } = require("./assets");
-const { buildV02MigrationPlan, checkV02Migration } = require("./migration");
+const { buildV03MigrationPlan, checkV03Migration } = require("./migration");
 const { validateIndex } = require("./validation");
 
 const COMPUTATION_FIELDS = new Set(["runtime", "parameters", "computation", "executor", "attester"]);
@@ -135,6 +135,17 @@ function renderFrontmatter(frontmatter) {
     lineWidth: -1,
     sortKeys: false,
   }).trimEnd();
+}
+
+function renderVersionDeclaredIndex(root) {
+  const frontmatter = Object.assign({}, (root && root.frontmatter) || {}, {
+    okf_version: "0.3",
+  });
+  return [
+    "---",
+    renderFrontmatter(frontmatter),
+    "---",
+  ].join("\n") + "\n" + String((root && root.body) || "");
 }
 
 function renderConceptMarkdown(input) {
@@ -258,7 +269,7 @@ class ConceptAuthoringService {
       if (entry.code === "missing_type"
         || entry.code === "missing_frontmatter"
         || entry.code === "invalid_id"
-        || entry.layer === "v0.2") {
+        || entry.layer === "v0.3") {
         errors.push(entry);
       } else {
         warnings.push(entry);
@@ -757,28 +768,36 @@ class ConceptAuthoringService {
     const currentRoot = currentIndex.documents.find((entry) => (
       entry.bundle === proposal.bundle && entry.path === "index.md"
     ));
-    const expectedMarkdown = currentRoot ? [
-      "---",
-      renderFrontmatter({ okf_version: "0.2" }),
-      "---",
-      "",
-      String(currentRoot.body || "").replace(/^\s+/, ""),
-    ].join("\n") : null;
-    if (!doc
-      || doc.frontmatter.okf_version !== "0.2"
-      || !proposal.frontmatter
-      || proposal.frontmatter.okf_version !== "0.2"
-      || Object.keys(proposal.frontmatter).some((key) => key !== "okf_version")
-      || proposal.body !== (currentRoot && currentRoot.body)
-      || proposal.markdown !== expectedMarkdown) {
+    const currentDeclaredVersion = currentRoot
+      && currentRoot.frontmatter
+      && Object.prototype.hasOwnProperty.call(currentRoot.frontmatter, "okf_version");
+    const expectedFrontmatter = currentRoot
+      ? Object.assign({}, currentRoot.frontmatter || {}, { okf_version: "0.3" })
+      : null;
+    const expectedMarkdown = currentRoot
+      ? renderVersionDeclaredIndex(currentRoot)
+      : null;
+    const declarationValid = Boolean(
+      doc
+      && currentRoot
+      && proposal.path === "index.md"
+      && !currentDeclaredVersion
+      && isDeepStrictEqual(doc.frontmatter, expectedFrontmatter)
+      && doc.body === currentRoot.body
+      && isDeepStrictEqual(proposal.frontmatter, { okf_version: "0.3" })
+      && proposal.body === currentRoot.body
+      && proposal.markdown === expectedMarkdown
+      && (doc.conformanceDiagnostics || []).every((entry) => entry.severity !== "error")
+    );
+    if (!declarationValid) {
       errors.push({
         code: "invalid_migration_version_declaration",
         bundle: bundle.id,
         path: "index.md",
-        message: "Migration index acceptance may only add the exact okf_version: 0.2 declaration to the unchanged current root body.",
+        message: 'Migration index acceptance may only add the exact okf_version: "0.3" declaration to an undeclared root while preserving all existing root metadata and the complete body.',
       });
     }
-    const report = checkV02Migration(currentIndex, { bundle: proposal.bundle });
+    const report = checkV03Migration(currentIndex, { bundle: proposal.bundle });
     errors.push.apply(errors, report.blockers || []);
     const projectValidation = validateIndex(currentIndex, proposal.bundle);
     if (!projectValidation.validForProject) {
@@ -786,86 +805,71 @@ class ConceptAuthoringService {
         entry.invalidatesProject || entry.severity === "error"
       )));
     }
-    return { valid: errors.length === 0, errors, report, projectValidation, concept: doc || null };
+    return {
+      valid: errors.length === 0,
+      errors: errors.filter((entry, index) => errors.findIndex((candidate) => (
+        candidate.code === entry.code
+        && candidate.bundle === entry.bundle
+        && candidate.path === entry.path
+        && candidate.message === entry.message
+      )) === index),
+      report,
+      projectValidation,
+      concept: doc || null,
+    };
   }
 
-  async proposeV02Migration(input) {
+  async proposeV03Migration(input) {
     const bundle = this.getBundle(input && input.bundle);
     const bundleId = bundle.id;
     const normalizedInput = Object.assign({}, input || {}, { bundle: bundleId });
     const index = this.store.getIndex();
-    const plan = buildV02MigrationPlan(index, normalizedInput);
-    if (!plan.ready) {
+    const plan = buildV03MigrationPlan(index, normalizedInput);
+    if (plan.noChange) {
+      return { created: false, noChange: true, plan };
+    }
+    if (!plan.ready || !plan.versionDeclaration) {
       return { created: false, plan };
     }
-    const childValidations = plan.conceptProposals.map((step) => {
-      const existing = this.resolveConcept(step.target.uri);
-      const frontmatter = Object.assign({}, existing.frontmatter, step.arguments.frontmatter);
-      return this.validateUpdateCandidate({ frontmatter, body: existing.body }, existing);
-    });
-    if (childValidations.some((validation) => !validation.valid)) {
-      return { created: false, plan: Object.assign({}, plan, { childValidations }) };
+    const root = index.documents.find((doc) => doc.bundle === bundleId && doc.path === "index.md");
+    if (!root) {
+      throw new Error("Bundle root index.md is required for the v0.3 declaration proposal.");
     }
+    const markdown = renderVersionDeclaredIndex(root);
     let manifest;
-    const children = [];
+    const proposals = [];
     try {
       manifest = await this.store.saveMigrationManifest({
         bundle: bundleId,
-        targetVersion: "0.2",
+        targetVersion: "0.3",
+        kind: "okf-v0.3-admission",
         plan,
-        childProposalIds: [],
+        proposalIds: [],
       });
-      for (const step of plan.conceptProposals) {
-        const result = await this.proposeUpdate(Object.assign({}, step.arguments, {
-          migrationId: manifest.id,
-          message: `${step.arguments.message} Migration ${manifest.id}. ${normalizedInput.message || ""}`.trim(),
-        }));
-        if (!result.created) {
-          throw new Error(`Failed to create migration child proposal for ${step.target.uri}.`);
-        }
-        children.push(result.proposal);
-        manifest = await this.store.saveMigrationManifest(Object.assign({}, manifest, {
-          childProposalIds: children.map((proposal) => proposal.id),
-          plan,
-        }));
-      }
-      if (plan.versionDeclaration) {
-        const root = index.documents.find((doc) => doc.bundle === bundleId && doc.path === "index.md");
-        if (!root) {
-          throw new Error("Bundle root index.md is required for the v0.2 declaration proposal.");
-        }
-        const markdown = [
-          "---",
-          renderFrontmatter({ okf_version: "0.2" }),
-          "---",
-          "",
-          String(root.body || "").replace(/^\s+/, ""),
-        ].join("\n");
-        const validation = { valid: true, bundle: bundleId, path: "index.md", markdown };
-        const proposal = await this.store.saveProposal({
-          op: "migration_index",
-          bundle: bundleId,
-          path: "index.md",
-          targetUri: root.uri,
-          targetPathUri: root.pathUri,
-          baseRevision: this.store.getContentRevision(root.text),
-          frontmatter: { okf_version: "0.2" },
-          body: root.body,
-          markdown,
-          message: `Declare OKF v0.2 after migration ${manifest.id} child proposals are accepted and validated.`,
-          validation,
-          migrationId: manifest.id,
-          prerequisites: children.map((proposal) => proposal.id),
-        });
-        children.push(proposal);
-      }
+      const proposal = await this.store.saveProposal({
+        op: "migration_index",
+        bundle: bundleId,
+        path: "index.md",
+        targetUri: root.uri,
+        targetPathUri: root.pathUri,
+        baseRevision: this.store.getContentRevision(root.text),
+        frontmatter: { okf_version: "0.3" },
+        body: root.body,
+        markdown,
+        message: `Declare OKF v0.3 for bundle ${bundleId} through a review-only admission proposal. ${normalizedInput.message || ""}`.trim(),
+        validation: { valid: true, bundle: bundleId, path: "index.md", markdown },
+        migrationId: manifest.id,
+        prerequisites: [],
+      });
+      proposals.push(proposal);
       manifest = await this.store.saveMigrationManifest(Object.assign({}, manifest, {
-        childProposalIds: children.map((proposal) => proposal.id),
+        proposalIds: proposals.map((entry) => entry.id),
+        versionDeclarationProposalId: proposal.id,
         plan,
       }));
-      return { created: true, manifest, proposals: children };
+      return { created: true, manifest, proposals };
     } catch (error) {
-      children.forEach((proposal) => this.store.removeProposal(proposal.id));
+      proposals.forEach((proposal) => this.store.removeProposal(proposal.id));
       if (manifest) {
         this.store.removeMigrationManifest(manifest.id);
       }
